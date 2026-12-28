@@ -91,7 +91,7 @@ private final class LimiterServer {
 
 @MainActor private final class SimulatedPanel: QCoverPanel {
     let displayID: UInt32
-    let interval: ClosedRange<Date>
+    let interval: QCoverCountdown
     var occlusionState = NSWindow.OcclusionState.visible
     var stop: (() -> Void)?
     var frame = CGRect.zero
@@ -99,7 +99,7 @@ private final class LimiterServer {
     var closeCount = 0
     var frameChanges = 0
 
-    init(_ display: QDisplayCover.Display, _ interval: ClosedRange<Date>) {
+    init(_ display: QDisplayCover.Display, _ interval: QCoverCountdown) {
         displayID = display.id
         self.interval = interval
     }
@@ -112,7 +112,7 @@ private final class LimiterServer {
 // Never create windows, inspect displays or post system notifications.
 @main enum PrivacyTests {
     static func check(_ condition: Bool, _ message: String) throws {
-        if !condition { throw QError(message) }
+        if !condition { throw QError(verbatim: message) }
     }
 
     @MainActor static func transfers() async throws {
@@ -361,9 +361,14 @@ private final class LimiterServer {
         try check(panels.count == before, "A disappearing display must not cover an unintended one.")
         try check(!cover.message.isEmpty, "Unplugging a display just before Start produced no feedback.")
 
-        let events = [(app, NSApplication.willHideNotification), (app, NSApplication.willTerminateNotification),
+        let events = [(app, NSApplication.willHideNotification), (app, QSession.quitRequested),
+                      (app, NSApplication.willTerminateNotification),
                       (workspace, NSWorkspace.sessionDidResignActiveNotification), (workspace, NSWorkspace.willSleepNotification),
                       (workspace, NSWorkspace.screensDidSleepNotification)]
+        var audioEvents = [Notification.Name]()
+        let audioObserver = QSession.changes(in: workspace, app: app, includeDisplaySleep: false)
+            .sink { audioEvents.append($0.name) }
+        defer { audioObserver.cancel() }
         for (center, event) in events {
             cover.start(duration: .oneMinute)
             try check(cover.interval != nil, "Cover failed to restart.")
@@ -371,6 +376,8 @@ private final class LimiterServer {
             center.post(name: event, object: nil)
             try check(cover.interval == nil && current.closeCount == 1, "Ignored \(event.rawValue).")
         }
+        try check(audioEvents == [QSession.quitRequested, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification],
+                  "A display-only interruption must preserve the mix.")
         cover.start(duration: .thirtySeconds)
         panels.last?.stop?()
         try check(cover.interval == nil && panels.last?.closeCount == 1, "The manual stop action failed.")
@@ -404,9 +411,206 @@ private final class LimiterServer {
         print("Cover controller with simulated panels. Selection, moves, disconnects, occlusion, five events and manual stop passed. Timeout after \(elapsed).")
     }
 
+    @MainActor private final class ProgressLog {
+        var values = [Int64]()
+    }
+
+    /// Exercise the real publication and cleanup path without starting a server
+    /// or process. Every file is generated below this test executable's folder.
+    @MainActor static func offlineControls() async throws {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+            .appendingPathComponent("OfflinePrivacy-" + UUID().uuidString, isDirectory: true)
+        let scratch = root.appendingPathComponent("requests", isDirectory: true)
+        let output = root.appendingPathComponent("output", isDirectory: true)
+        try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+        try fm.createDirectory(at: output, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let existing = output.appendingPathComponent("fixture.zip")
+        let untouched = Data([91, 92, 93])
+        try untouched.write(to: existing)
+        let bytes = Data((0..<65_537).map { UInt8(truncatingIfNeeded: $0 * 37 + $0 / 257) })
+        guard let url = QLimitedDownload.address("https://example.invalid/fixture.zip?token=sample")
+        else { throw QError("Could not prepare fixture URL.") }
+        let progress = ProgressLog()
+        var transfers = 0
+
+        func argument(_ key: String, in args: [String]) throws -> URL {
+            guard let index = args.firstIndex(of: key), index + 1 < args.count else {
+                throw QError("Missing transfer argument.")
+            }
+            let path = URL(fileURLWithPath: args[index + 1]).standardizedFileURL
+            // /var and /private/var can name the same temporary folder on macOS.
+            let parent = path.deletingLastPathComponent().deletingLastPathComponent()
+            try check(parent.resolvingSymlinksInPath().path == scratch.resolvingSymlinksInPath().path,
+                      "Transfer escaped the fixture folder.")
+            return path
+        }
+        let fake: (String, [String]) async throws -> String = { executable, args in
+            try check(executable == "/usr/bin/curl", "Unexpected transfer executable.")
+            let config = try argument("--config", in: args)
+            let partial = try argument("--output", in: args)
+            let mode = try fm.attributesOfItem(atPath: config.path)[.posixPermissions] as? NSNumber
+            let folderMode = try fm.attributesOfItem(atPath: config.deletingLastPathComponent().path)[.posixPermissions] as? NSNumber
+            try check(mode?.intValue == 0o600 && folderMode?.intValue == 0o700, "Request protection was lost.")
+            try check(try Data(contentsOf: config) == QLimitedDownload.configuration(for: url), "Request contents changed.")
+            try bytes.write(to: partial)
+            transfers += 1
+            return "200"
+        }
+        let first = try await QLimitedDownload.fetch(url, rate: 12_500, temporaryDirectory: scratch,
+                                                     outputDirectory: output, transfer: fake) { progress.values.append($0) }
+        let second = try await QLimitedDownload.fetch(url, rate: 12_500, temporaryDirectory: scratch,
+                                                      outputDirectory: output, transfer: fake) { progress.values.append($0) }
+        try check(first != second && first != existing && second != existing, "Repeated downloads reused a name.")
+        try check(try Data(contentsOf: first) == bytes && Data(contentsOf: second) == bytes &&
+                  Data(contentsOf: existing) == untouched, "Publication changed fixture data.")
+        for file in [first, second] {
+            let quarantine = try file.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties
+            try check(quarantine != nil, "Published file is missing quarantine metadata.")
+        }
+        try check(progress.values == [Int64(bytes.count), Int64(bytes.count)] && transfers == 2,
+                  "Completion progress was not reported.")
+        let published = try fm.contentsOfDirectory(atPath: output.path).sorted()
+        let failures: [((String, [String]) async throws -> String)] = [
+            { _, args in try bytes.write(to: argument("--output", in: args)); return "206" },
+            { _, args in try bytes.write(to: argument("--output", in: args)); return "not a status" },
+            { _, args in try bytes.write(to: argument("--output", in: args)); throw QError("Fixture transfer failed.") },
+            { _, _ in "200" }
+        ]
+        for failure in failures {
+            var failed = false
+            do {
+                _ = try await QLimitedDownload.fetch(url, rate: 12_500, temporaryDirectory: scratch,
+                                                     outputDirectory: output, transfer: failure) { _ in
+                    preconditionFailure("Failed transfer reported completion.")
+                }
+            } catch { failed = true }
+            try check(failed, "An incomplete transfer was published.")
+            try check(try fm.contentsOfDirectory(atPath: output.path).sorted() == published &&
+                      fm.contentsOfDirectory(atPath: scratch.path).isEmpty, "A failed transfer left files.")
+        }
+        let cancelled = Task {
+            try await QLimitedDownload.fetch(url, rate: 12_500, temporaryDirectory: scratch, outputDirectory: output,
+                                             transfer: { _, args in
+                try bytes.write(to: argument("--output", in: args))
+                withUnsafeCurrentTask { $0?.cancel() }
+                return "200"
+            }) { _ in preconditionFailure("Cancelled transfer reported completion.") }
+        }
+        do { _ = try await cancelled.value; throw QError("Cancelled transfer published a file.") }
+        catch is CancellationError {}
+        try check(try fm.contentsOfDirectory(atPath: output.path).sorted() == published &&
+                  fm.contentsOfDirectory(atPath: scratch.path).isEmpty, "Cancellation left files.")
+        for rate in [Int.min, 0, 12_499, 1_250_000_001, Int.max] {
+            var rejected = false
+            do {
+                _ = try await QLimitedDownload.fetch(url, rate: rate, temporaryDirectory: scratch, outputDirectory: output,
+                                                     transfer: { _, _ in throw QError("Unexpected transfer.") }) { _ in }
+            } catch let error as QError { rejected = error.message != "Unexpected transfer." }
+            try check(rejected, "Invalid rate reached the transfer.")
+        }
+
+        let start = ContinuousClock.now
+        for duration in QCoverDuration.allCases {
+            let countdown = QCoverCountdown(duration: duration, start: start)
+            try check(countdown.remaining(at: start) == duration.rawValue &&
+                      countdown.remaining(at: start.advanced(by: .milliseconds(1))) == duration.rawValue &&
+                      countdown.remaining(at: start.advanced(by: .seconds(1))) == duration.rawValue - 1 &&
+                      countdown.remaining(at: countdown.deadline) == 0 &&
+                      countdown.remaining(at: countdown.deadline.advanced(by: .seconds(1))) == 0,
+                      "Monotonic countdown boundary failed.")
+        }
+        var clock = start, waits = 0
+        var panels = [SimulatedPanel]()
+        let screen = QDisplayCover.Display(id: 1, name: "Fixture", frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let cover = QDisplayCover(displays: { [screen] }, makePanel: { display, time in
+            let panel = SimulatedPanel(display, time)
+            panels.append(panel)
+            return panel
+        }, now: { clock }, sleep: { deadline in
+            waits += 1
+            clock = deadline
+        })
+        defer { cover.stop() }
+        cover.refresh()
+        cover.start(duration: .fifteenSeconds)
+        cover.stop()
+        cover.start(duration: .thirtySeconds)
+        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+        while cover.interval != nil && .now < timeout { await Task.yield() }
+        try check(cover.interval == nil && panels.count == 2 && panels.allSatisfy { $0.closeCount == 1 } &&
+                  clock == start.advanced(by: .seconds(30)) && waits == 1, "Monotonic expiry or stale timer failed.")
+        var setupClock = start
+        let tooLate = QDisplayCover(displays: { [screen] }, makePanel: { display, time in
+            setupClock = time.deadline
+            let panel = SimulatedPanel(display, time)
+            panels.append(panel)
+            return panel
+        }, now: { setupClock }, sleep: { _ in throw QError("Unexpected wait.") })
+        tooLate.refresh()
+        tooLate.start(duration: .fifteenSeconds)
+        try check(tooLate.interval == nil && panels.last?.closeCount == 1 && !tooLate.message.isEmpty,
+                  "An expired setup opened a cover.")
+
+        var earlyClock = start, earlyWakes = 0
+        let early = QDisplayCover(displays: { [screen] }, makePanel: { display, time in
+            let panel = SimulatedPanel(display, time)
+            panels.append(panel)
+            return panel
+        }, now: { earlyClock }, sleep: { deadline in
+            earlyWakes += 1
+            earlyClock = earlyWakes == 1 ? start.advanced(by: .seconds(1)) : deadline
+        })
+        defer { early.stop() }
+        early.refresh()
+        early.start(duration: .fifteenSeconds)
+        let earlyLimit = ContinuousClock.now.advanced(by: .seconds(3))
+        while early.interval != nil && .now < earlyLimit { await Task.yield() }
+        try check(early.interval == nil && earlyWakes == 2 && panels.last?.closeCount == 1,
+                  "An early timer wake closed the cover prematurely.")
+
+        // A window can fail to appear without an occlusion notification.
+        // A normal delay still has to preserve the original expiry time.
+        for appears in [false, true] {
+            var clock = start
+            let pending = QDisplayCover(displays: { [screen] }, makePanel: { display, time in
+                let panel = SimulatedPanel(display, time)
+                panel.occlusionState = []
+                panels.append(panel)
+                return panel
+            }, now: { clock }, sleep: { deadline in
+                clock = deadline
+                if appears { panels.last?.occlusionState = .visible }
+            })
+            pending.refresh()
+            pending.start(duration: .fifteenSeconds)
+            let limit = ContinuousClock.now.advanced(by: .seconds(3))
+            while pending.interval != nil && .now < limit { await Task.yield() }
+            try check(pending.interval == nil && panels.last?.closeCount == 1 && !pending.message.isEmpty,
+                      "The cover did not close cleanly.")
+            try check(appears ? clock == start.advanced(by: .seconds(15)) : clock < start.advanced(by: .seconds(1)),
+                      "An invisible cover stayed active or a delayed one lost its deadline.")
+        }
+
+        let failedTimer = QDisplayCover(displays: { [screen] }, makePanel: { display, time in
+            let panel = SimulatedPanel(display, time)
+            panels.append(panel)
+            return panel
+        }, now: { start }, sleep: { _ in throw QError("Fixture timer failed.") })
+        defer { failedTimer.stop() }
+        failedTimer.refresh()
+        failedTimer.start(duration: .fifteenSeconds)
+        let failureLimit = ContinuousClock.now.advanced(by: .seconds(3))
+        while failedTimer.interval != nil && .now < failureLimit { await Task.yield() }
+        try check(failedTimer.interval == nil && panels.last?.closeCount == 1 && !failedTimer.message.isEmpty,
+                  "A failed timer left the cover open.")
+    }
+
     static func main() async {
         do {
-            try await run()
+            try await offlineControls()
+            if !CommandLine.arguments.contains("--offline-controls") { try await run() }
         } catch {
             print("Privacy test failed: \(error.localizedDescription)")
             exit(1)
@@ -462,12 +666,11 @@ private final class LimiterServer {
             precondition(!args.joined().contains("token") && !args.contains(link.absoluteString))
         }
 
-        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        let start = ContinuousClock.now
         precondition(QCoverDuration.allCases.map(\.rawValue) == [15, 30, 60, 300])
         for duration in QCoverDuration.allCases {
-            let interval = duration.interval(from: start)
-            precondition(interval.lowerBound == start)
-            precondition(interval.upperBound.timeIntervalSince(start) == TimeInterval(duration.rawValue))
+            let countdown = QCoverCountdown(duration: duration, start: start)
+            precondition(start.duration(to: countdown.deadline) == .seconds(duration.rawValue))
         }
         async let covers: Void = coverEvents()
         try await transfers()

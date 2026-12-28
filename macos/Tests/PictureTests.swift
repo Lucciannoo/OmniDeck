@@ -1,4 +1,4 @@
-// Build with Sources/{Shared,Pictures}.swift. Pass -outputDirectory /absolute/scratch/path.
+// Run with python3 macos/test.py QUANT.app --only PictureTests. Pass -outputDirectory /absolute/scratch/path.
 // Place quant-mac-engine in tools/ next to the test executable for WebP.
 import CoreGraphics
 import Foundation
@@ -46,15 +46,112 @@ struct PictureTests {
         try check(CGImageDestinationFinalize(dest), "Create fixture \(url.lastPathComponent)")
     }
 
-    static func sample(_ image: CGImage, _ x: Int, _ y: Int) -> [Int] {
+    static func sample(_ image: CGImage, _ x: Int, _ y: Int, in space: CGColorSpace = rgb) -> [Int] {
         let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1))!
         var values = [UInt8](repeating: 0, count: 4)
         values.withUnsafeMutableBytes { bytes in
             let ctx = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                space: rgb, bitmapInfo: alpha)!
+                                space: space, bitmapInfo: alpha)!
             ctx.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         }
         return values.map { Int($0) }
+    }
+
+    static func wideGamut(_ renderer: PictureRenderer, root: URL) async throws {
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let bounds = CGRect(x: 0, y: 0, width: 96, height: 96)
+        let bitmap = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: p3, bitmapInfo: alpha)!
+        bitmap.setFillColor(CGColor(colorSpace: p3, components: [1, 0, 0, 1])!)
+        bitmap.fill(bounds)
+        // A non-primary patch has distinct numeric samples in P3 and sRGB.
+        // Sending the P3 bytes to a profile-less encoder would shift its color.
+        bitmap.setFillColor(CGColor(colorSpace: p3, components: [0.72, 0.28, 0.46, 1])!)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 16, height: 96))
+        let patch = bitmap.makeImage()!
+        for type in [UTType.png, UTType.jpeg] {
+            let url = root.appendingPathComponent("wide." + type.preferredFilenameExtension!)
+            let writer = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil)!
+            CGImageDestinationAddImage(writer, patch, nil)
+            try check(CGImageDestinationFinalize(writer), "Write P3 patch")
+            let reference = try await renderer.inspect(url)
+            let red = sample(reference.thumbnail, 48, 48, in: p3)
+            try check(red[0] > 247 && red[1] < 8, "Invalid Display P3 fixture \(red)")
+            for (id, option) in [("convert", "png"), ("convert", "jpg"), ("pixel", "6"), ("rotate", "left")] {
+                let draft = try await renderer.render(url, tool: id, option: option)
+                let actual = sample(draft.preview.thumbnail, 48, 48, in: p3)
+                let detail = try await renderer.detail(url, draft: draft, focus: .init(x: 0.5, y: 0.5))
+                let zoom = sample(detail.preview, 48, 48, in: p3)
+                for pixel in [actual, zoom] {
+                    try check(zip(red, pixel).allSatisfy { abs($0 - $1) <= 5 },
+                              "\(type) \(id)/\(option) shifted P3 patch from \(red) to \(pixel)")
+                }
+            }
+        }
+        // A P3 tag alone does not ensure filters ran in the P3 primaries.
+        // A pure red patch leaves the sRGB cube. Check the actual exported pixels.
+        let redURL = root.appendingPathComponent("wide.png")
+        let webP = try await renderer.render(redURL, tool: "convert", option: "webp")
+        let expected = sample(patch, 8, 48)
+        let converted = sample(webP.preview.thumbnail, 8, 48)
+        try check(zip(expected, converted).allSatisfy { abs($0 - $1) <= 2 },
+                  "P3 to WebP expected \(expected), got \(converted)")
+        let negative = try await renderer.render(redURL, tool: "effects", option: "negative")
+        let cyanURL = root.appendingPathComponent("cyan.png")
+        try negative.bytes.write(to: cyanURL)
+        let restored = try await renderer.render(cyanURL, tool: "effects", option: "negative")
+        let red = sample(restored.preview.thumbnail, 48, 48, in: p3)
+        try check(red[0] >= 253 && red[1] <= 2 && red[2] <= 2, "Two P3 negatives changed red to \(red)")
+
+        bitmap.clear(bounds)
+        bitmap.setFillColor(CGColor(colorSpace: p3, components: [1, 0, 0, 0.5])!)
+        bitmap.fill(bounds)
+        let translucent = root.appendingPathComponent("translucent.png")
+        let writer = CGImageDestinationCreateWithURL(translucent as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(writer, bitmap.makeImage()!, nil)
+        try check(CGImageDestinationFinalize(writer), "Write translucent P3 patch")
+        let bordered = try await renderer.render(translucent, tool: "border", option: "8")
+        let pink = sample(bordered.preview.thumbnail, 56, 56, in: p3)
+        try check(zip(pink, [255, 127, 127, 255]).allSatisfy { abs($0 - $1) <= 2 },
+                  "P3 red over white produced \(pink)")
+        print("PASS Display P3 in PNG, JPEG, pixel blocks, rotation, detail, double inversion and alpha compositing.")
+    }
+
+    // Drawing into a premultiplied bitmap for comparison would hide loss at low alpha.
+    static func straightAlpha(_ renderer: PictureRenderer, root: URL) async throws {
+        let rgba = Data([13, 61, 93, 0, 68, 109, 161, 1, 200, 3, 70, 8, 205, 196, 8, 255])
+        let label = "quant-test-png-label"
+        let source = root.appendingPathComponent("straight.png")
+        let image = CGImage(width: 4, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 16,
+                            space: rgb, bitmapInfo: .init(rawValue: CGImageAlphaInfo.last.rawValue),
+                            provider: CGDataProvider(data: rgba as CFData)!, decode: nil, shouldInterpolate: false,
+                            intent: .defaultIntent)!
+        let writer = CGImageDestinationCreateWithURL(source as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        let tags = [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGAuthor: label]]
+        CGImageDestinationAddImage(writer, image, tags as CFDictionary)
+        try check(CGImageDestinationFinalize(writer), "Write straight-alpha PNG")
+        let before = try Data(contentsOf: source)
+        let marker = Data(label.utf8)
+        try check(before.range(of: marker) != nil, "Missing PNG metadata fixture")
+        func checkSamples(_ data: Data, _ step: String) throws {
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+                  let decoded = CGImageSourceCreateImageAtIndex(src, 0, nil),
+                  let bytes = decoded.dataProvider?.data as Data? else {
+                throw QError("Could not read lossless samples.")
+            }
+            try check(decoded.alphaInfo == .last && decoded.bitsPerPixel == 32 && bytes.prefix(16) == rgba,
+                      "\(step) lost straight-alpha samples")
+        }
+        try checkSamples(before, "Fixture")
+        let webP = root.appendingPathComponent("straight.webp")
+        for input in [source, webP] {
+            for ext in ["png", "webp"] {
+                let result = try await renderer.render(input, tool: "convert", option: ext)
+                try check(result.bytes.range(of: marker) == nil, "PNG metadata carried over")
+                try checkSamples(result.bytes, "\(input.pathExtension) to \(ext)")
+                if input == source && ext == "webp" { try result.bytes.write(to: webP) }
+            }
+        }
     }
 
     static func main() async {
@@ -76,6 +173,8 @@ struct PictureTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let src = root.appendingPathComponent("Foto #1 & Ž.png")
         let renderer = PictureRenderer(temporaryDirectory: root)
+        try await wideGamut(renderer, root: root)
+        try await straightAlpha(renderer, root: root)
         try fixture(src)
         let original = try Data(contentsOf: src)
         let info = try await renderer.inspect(src)
@@ -169,7 +268,7 @@ struct PictureTests {
         try check(try await renderer.inspect(gif).frames == 2, "GIF frame count")
         let first = try await renderer.render(gif, tool: "convert", option: "png")
         try check(sample(first.preview.thumbnail, 40, 40)[0] > 170 && first.preview.frames == 1, "First GIF frame")
-        for option in ["15", "16385", "invalid"] {
+        for option in ["15", "16385", "invalid", "512.0", "1e2"] {
             do {
                 _ = try await renderer.render(src, tool: "resize", option: option)
                 throw NSError(domain: "Invalid resize accepted", code: 1)
@@ -189,6 +288,7 @@ struct PictureTests {
         try check(center > 180 && corner < 50, "Foreground mask alpha \(center), \(corner)")
         print("Vision foreground extraction passed.")
         try await metadataAndErrors(renderer, root)
+        try await containerIntegrity(renderer, root)
         try await geometry(renderer, root)
         try await detailComparison(renderer, root)
         try await filters(renderer, root)
@@ -354,6 +454,16 @@ private extension PictureTests {
             }
         }
         let input = try await renderer.inspect(jpeg)
+        try check(input.canMagnify && input.movedFocus(from: .zero, x: -1, y: 0) == nil,
+                  "No movement beyond top left")
+        guard let right = input.movedFocus(from: .zero, x: 1, y: 0),
+              let down = input.movedFocus(from: right, x: 0, y: 1),
+              let back = input.movedFocus(from: down, x: -1, y: 0) else {
+            throw QError("Detail navigation did not move")
+        }
+        try check(input.detailRegion(at: down) == CGRect(x: 96, y: 64, width: 192, height: 128)
+                  && input.detailRegion(at: back).origin == CGPoint(x: 0, y: 64),
+                  "Arrows move overlapping areas from visible corners")
         let draft = try await renderer.render(jpeg, tool: "jpeg", option: "55")
         try check(draft.sizeChange(from: input)?.contains("smaller") == true, "Compression savings label")
         let saved = try await renderer.save(draft, stem: "Quality")
@@ -361,7 +471,7 @@ private extension PictureTests {
         let artifact = try Raster(saved)
         let bigger = try await renderer.render(saved, tool: "jpeg", option: "90")
         try check(bigger.sizeChange(from: draft.preview)?.contains("larger") == true, "Recompression growth label")
-        for (focus, left, top) in [(CGPoint.zero, 0, 0), (CGPoint(x: 0.5, y: 0.5), 304, 536),
+        for (focus, left, top) in [(CGPoint.zero, 0, 0), (down, 96, 64), (CGPoint(x: 0.5, y: 0.5), 304, 536),
                                    (CGPoint(x: 0.25, y: 0.75), 104, 836), (CGPoint(x: 1, y: 1), 608, 1072)] {
             let detail = try await renderer.detail(jpeg, draft: draft, focus: focus)
             let original = try Raster(detail.original), preview = try Raster(detail.preview)
@@ -389,7 +499,7 @@ private extension PictureTests {
         let recovered = try await renderer.render(jpeg, tool: "jpeg", option: "75", matching: fresh.revision)
         try check(recovered.preview.dimensions == input.dimensions && recovered.source != draft.source,
                   "Reselecting the replacement photo restores editing")
-        print("detail: EXIF source, four crop positions, encoded JPEG, size comparison and replacement recovery passed.")
+        print("detail: EXIF source, five crop positions, navigation, encoded JPEG, size comparison and replacement recovery passed.")
     }
 
     static func filters(_ renderer: PictureRenderer, _ root: URL) async throws {
@@ -482,6 +592,15 @@ private extension PictureTests {
                 }
             }
         }
+        let large = root.appendingPathComponent("tile-strips.png")
+        try pattern(large, 1024, 1103) { x, y in Pixel(UInt8(x / 12), UInt8(y / 12), 80, 255) }
+        let bands = try await exported(renderer, large, "pixel", "12")
+        for y in 0..<bands.height {
+            for x in [0, 7, 11, 12, 513, 1023] {
+                try check(bands[x, y] == Pixel(UInt8(x / 12), UInt8(y / 12), 80, 255),
+                          "Strip boundary at \(x), \(y)")
+            }
+        }
         let line = root.appendingPathComponent("line.png")
         try pattern(line, 16_385, 1) { x, _ in Pixel(x % 2 == 0 ? 0 : 255, 0, 0, 255) }
         let frame = try await exported(renderer, line, "pixel", "6")
@@ -524,6 +643,18 @@ private extension PictureTests {
         let p = matte[35, 20]
         try check(abs(Int(p.x) - 172) < 5 && abs(Int(p.y) - 192) < 5 && abs(Int(p.z) - 237) < 5 && p.w == 255,
                   "JPEG partially transparent source over white")
+        try pattern(translucent, 385, 259) { x, _ in
+            x < 280 ? Pixel(90, 130, 220, 0) : Pixel(90, 130, 220, 128)
+        }
+        for format in ["png", "webp"] {
+            let draft = try await renderer.render(translucent, tool: "convert", option: format)
+            let detail = try await renderer.detail(translucent, draft: draft, focus: CGPoint(x: 1, y: 1))
+            for image in [detail.original, detail.preview] {
+                let area = try Raster(image)
+                try check(area.width == 192 && area.height == 128 && area[86, 0].w == 0 && area[87, 0].w == 128,
+                          "Original and encoded \(format) detail should agree at the transparency edge")
+            }
+        }
         let wide = root.appendingPathComponent("webp-edge.png")
         try pattern(wide, 16_384, 1) { x, _ in x < 8192 ? Pixel(12, 30, 190, 255) : Pixel(200, 80, 150, 128) }
         let draft = try await renderer.render(wide, tool: "convert", option: "webp")
@@ -534,6 +665,16 @@ private extension PictureTests {
         let details = try await renderer.inspect(saved)
         try check(details.format == "WEBP" && details.byteCount == draft.bytes.count && details.ratio == "16384:1",
                   "WebP size and metadata at the maximum dimension")
+        var cursor = CGPoint.zero
+        var steps = 0
+        while let next = details.movedFocus(from: cursor, x: 1, y: 0) {
+            let advance = details.detailRegion(at: next).minX - details.detailRegion(at: cursor).minX
+            try check(advance > 0 && advance <= 96, "Panorama jumps or stalls")
+            cursor = next
+            steps += 1
+        }
+        try check(steps == 169 && details.detailRegion(at: cursor).maxX == 16_384
+                  && details.movedFocus(from: cursor, x: 0, y: 1) == nil, "Panorama edge and fixed short axis")
         let restored = try await exported(renderer, saved, "convert", "png")
         try check(restored.pixels == (try Raster(wide)).pixels, "16,384 px WebP round-trip")
         print("convert: JPEG/PNG/WebP saved data and all 16,384 WebP pixels after reimport passed.")
@@ -556,6 +697,55 @@ private extension PictureTests {
         throw QError("Picture test failed — \(reason) was accepted.")
     }
 
+    static func containerIntegrity(_ renderer: PictureRenderer, _ root: URL) async throws {
+        let chart = root.appendingPathComponent("container-chart.png")
+        try pattern(chart, 320, 240) { x, y in
+            Pixel(UInt8(truncatingIfNeeded: x * 79 + y * 31 + (x * y) % 89),
+                  UInt8(truncatingIfNeeded: y), UInt8(truncatingIfNeeded: x), 255)
+        }
+        let png = try Data(contentsOf: chart)
+        let brokenPNG = root.appendingPathComponent("interrupted-end.png")
+        let iend = Data([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130])
+        try (png.prefix(png.count / 2) + iend).write(to: brokenPNG)
+        try await rejected("PNG ending inside an interrupted chunk") { _ = try await renderer.inspect(brokenPNG) }
+
+        let progressive = root.appendingPathComponent("progressive.jpg")
+        guard let source = CGImageSourceCreateWithURL(chart as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let writer = CGImageDestinationCreateWithURL(progressive as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+        else { throw QError("Could not create the progressive JPEG fixture.") }
+        let jfif: [CFString: Any] = [kCGImagePropertyJFIFIsProgressive: true]
+        let options: [CFString: Any] = [kCGImagePropertyJFIFDictionary: jfif]
+        CGImageDestinationAddImage(writer, image, options as CFDictionary)
+        try check(CGImageDestinationFinalize(writer), "write progressive JPEG")
+        guard let jpegSource = CGImageSourceCreateWithURL(progressive as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(jpegSource, 0, nil) as? [CFString: Any],
+              let jfifProps = props[kCGImagePropertyJFIFDictionary] as? [CFString: Any] else {
+            throw QError("Could not inspect progressive JPEG metadata.")
+        }
+        try check((jfifProps[kCGImagePropertyJFIFIsProgressive] as? NSNumber)?.boolValue == true,
+                  "fixture uses progressive scans")
+
+        // A complete thumbnail in an APP segment must never certify the main JPEG.
+        let thumbnail = root.appendingPathComponent("embedded.jpg")
+        try fixture(thumbnail, type: .jpeg)
+        let embedded = try Data(contentsOf: thumbnail)
+        let length = embedded.count + 2
+        try check(length <= 65_535, "thumbnail fits an APP segment")
+        let app = Data([0xff, 0xe2, UInt8(length >> 8), UInt8(truncatingIfNeeded: length)]) + embedded
+        let jpeg = try Data(contentsOf: progressive)
+        let valid = root.appendingPathComponent("metadata-progressive.jpg")
+        try (jpeg.prefix(2) + app + jpeg.dropFirst(2) + Data("trailing data".utf8)).write(to: valid)
+        let info = try await renderer.inspect(valid)
+        let copy = try await renderer.render(valid, tool: "convert", option: "png")
+        try check(info.width == 320 && info.height == 240 && copy.preview.width == 320 && copy.preview.height == 240,
+                  "progressive JPEG with metadata and trailing data")
+        let brokenJPEG = root.appendingPathComponent("interrupted-thumbnail.jpg")
+        try (jpeg.prefix(jpeg.count * 3 / 5) + app).write(to: brokenJPEG)
+        try await rejected("JPEG ending in an embedded thumbnail") { _ = try await renderer.inspect(brokenJPEG) }
+        print("PNG chunk boundaries and progressive JPEG metadata, endings and truncation passed.")
+    }
+
     static func metadataAndErrors(_ renderer: PictureRenderer, _ root: URL) async throws {
         let source = root.appendingPathComponent("large.png")
         try pattern(source, 1200, 800) { x, y in Pixel(UInt8(x % 256), UInt8(y % 256), 80, 255) }
@@ -564,7 +754,7 @@ private extension PictureTests {
         try check(info.width == 1200 && info.height == 800 && info.thumbnail.width == 900 && info.thumbnail.height == 600,
                   "Original dimensions are independent of thumbnail size")
         try check(info.depth == 8 && info.format == "PNG" && info.ratio == "3:2" && info.frames == 1
-                  && info.color != "Unknown" && details["Megapixels"] == String(format: "%.2f MP", 0.96),
+                  && info.color != "Unknown" && details["Megapixels"] == "0" + (Locale.current.decimalSeparator ?? ".") + "96 MP",
                   "Image metadata and displayed megapixels")
         let gray = root.appendingPathComponent("gray-16.png")
         let ramp = (0..<256).map { UInt16($0 * 257) }

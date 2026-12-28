@@ -3,14 +3,13 @@ import SwiftUI
 
 enum MacPanel: String, CaseIterable {
     case media, images, text, colors, utilities, paper, files, screen, recording, mic
-    case online, phone, bridge, system, mixer, recovery, privacy
+    case online, phone, bridge, network, clicker, display, mixer, recovery, privacy
 
     static func forID(_ id: String) -> MacPanel? {
-        switch id {
-        case "mega", "frame", "gif", "mute", "compress", "speed", "fps", "vsize", "turn", "vcrop", "repeat", "mp4",
-             "fit", "reframe", "volume", "extract", "normalize", "denoise", "mono", "tempo", "bass", "fade", "silence", "voicesplit": .media
-        case "imageinfo", "rotate", "cutout", "convert", "resize", "crop", "effects", "blur", "jpeg", "pixel", "sharpen", "avatar", "border": .images
-        case "count", "case", "lines", "json", "b64", "urlencode", "password", "uuid", "epoch": .text
+        if BridgeMode(rawValue: id) != nil { return .bridge }
+        if QTextOperation(rawValue: id) != nil { return .text }
+        return switch id {
+        case "imageinfo": .images
         case "finder", "palette", "contrast", "shades", "gradient", "color": .colors
         case "units", "percent", "watch", "countdown", "draw", "symbols", "qr": .utilities
         case "paper": .paper
@@ -18,12 +17,10 @@ enum MacPanel: String, CaseIterable {
         case "screenshot", "ocr", "translate": .screen
         case "capture", "clipping": .recording
         case "microphone", "narration", "voice": .mic
-        case "ytvideo", "ytaudio", "tiktokvideo", "tiktokaudio", "twitchvideo", "twitchaudio",
-             "kickvideo", "kickaudio", "instagramvideo", "instagramaudio", "streamablevideo", "streamableaudio",
-             "dailymotionvideo", "dailymotionaudio", "twittervideo", "twitteraudio": .online
         case "phone", "filelink", "clipboard": .phone
-        case "wificam", "wifimic", "touchpad", "second", "speaker": .bridge
-        case "netcheck", "clicker", "display": .system
+        case "netcheck": .network
+        case "clicker": .clicker
+        case "display": .display
         case "mixer": .mixer
         case "uninstall", "restore": .recovery
         case "limiter", "antiscreenshare": .privacy
@@ -32,18 +29,28 @@ enum MacPanel: String, CaseIterable {
     }
 }
 
-struct MacTool: Identifiable, Decodable, Hashable {
-    let id: String
-    var title: String
-    var sub: String
-    let type: String
-    let tags: String?
-    let category: String
-    let group: String
-    let disabled: Bool?
+extension MacTool {
+    var panel: MacPanel? {
+        if isMediaExport { return .media }
+        if pictureOperation != nil { return .images }
+        if type == "url" { return OnlineTool(self) == nil ? nil : .online }
+        return MacPanel.forID(id)
+    }
 
-    var panel: MacPanel? { MacPanel.forID(id) }
-    var info: String? { Self.differences[id] }
+    var info: String? { guidance.map(QLanguage.catalog) }
+    var guidance: String? { Self.differences[id] }
+
+    /// Translations apply to a presentation copy only. Engine keys, option
+    /// order, defaults, search IDs and the decoded catalog stay unchanged.
+    mutating func localize(using lookup: (String) -> String) {
+        title = lookup(title)
+        sub = lookup(sub)
+        label = label.map(lookup)
+        hint = hint.map(lookup)
+        action = action.map(lookup)
+        options = options?.mapValues(lookup)
+    }
+
     private static let differences: [String: String] = [
         "display": "Apply colour changes temporarily to compatible displays.",
         "filelink": "Share a temporary link on a trusted local network. No relay server is used.",
@@ -62,7 +69,7 @@ struct MacTool: Identifiable, Decodable, Hashable {
         case "voice": title = "Voice Changer"; sub = "Effects and optional local AI"
         case "wifimic": title = "Phone Microphone"; sub = "Play phone audio on your Mac"
         case "wificam": sub = "Phone camera for OBS"
-        case "second": title = "Mirror Display"; sub = "Stream a screen to your phone"
+        case "second": title = "Mirror Display"; sub = "Mirror a window or screen on your phone"
         case "speaker": sub = "Play Mac audio on your phone"
         case "touchpad": sub = "Control your Mac from your phone"
         case "clipboard": title = "Shared Clipboard"; sub = "Exchange text on your network"
@@ -72,41 +79,14 @@ struct MacTool: Identifiable, Decodable, Hashable {
         case "uninstall": title = "App Inspector"; sub = "Inspect apps and related files"
         case "restore": title = "Restore files"; sub = "Use the Trash or a backup"
         case "display": title = "Display colour"; sub = "Preview and apply display colours"
-        case "antiscreenshare": title = "Privacy Cover"; sub = "Temporarily cover a display"
+        case "antiscreenshare": title = "Display Cover"; sub = "Shared windows may stay visible"
+        case "mono": hint = "Mix combines the channels. Left and Right keep only the chosen channel."
         case "limiter": title = "Download Limiter"; sub = "Limit a single file download"
         case "paper": sub = "Export, merge, scan and shrink"
         case "netcheck": sub = "Download, upload and latency"
         case "capture": sub = "Screen, window and audio"
         case "clipping": sub = "Save the last seconds of a replay"
         default: break
-        }
-    }
-
-    private static let aliases = [
-        "capture":"aufnahme bildschirmaufnahme aufzeichnen", "clipping":"clips aufnahme aufzeichnen",
-        "paper":"dokumente drucken seiten zusammenfügen komprimieren scannen", "mixer":"lautstärke lautsprecher",
-        "ocr":"texterkennung bildschirmtext", "translate":"übersetzer übersetzen übersetzung sprache",
-        "cutout":"hintergrund entfernen freistellen", "phone":"handy dateien teilen", "disk":"speicherplatz festplatte",
-        "screenshot":"bildschirmfoto", "narration":"sprache aufnehmen mikrofon", "clicker":"autoklicker auto klicker maus klicken klicks wiederholen",
-        "sorter":"sortieren ordner", "duplicate":"doppelte dateien duplikate", "qr":"qr code erstellen",
-        "limiter":"begrenzen", "watch":"stoppuhr", "countdown":"timer", "password":"passwort", "units":"größen umrechnen",
-        "uninstall":"uninstaller deinstallieren", "antiscreenshare":"anti screen share bildschirm schwärzen",
-        "touchpad":"fernbedienung maus handy touchpad trackpad iphone fernsteuern",
-        "speaker":"wifi speaker wlan lautsprecher handy iphone ton systemton audio",
-        "display":"display color bildschirmfarben farben monitor einstellen gamma wärme",
-        "restore":"wiederherstellen papierkorb gelöscht retten gelöschte dateien zurücklegen", "netcheck":"geschwindigkeit internet speedtest",
-        "voice":"stimme effekte", "wifimic":"virtual microphone mikrofon handy handymikrofon iphone android smartphone",
-        "wificam":"handykamera handy-kamera handy als webcam iphone android smartphone wlan-kamera",
-        "second":"virtual display spiegeln monitor bildschirm", "fps":"bildrate bildfrequenz bilder pro sekunde",
-        "clipboard":"universal clipboard zwischenablage", "compress":"komprimieren dateigröße",
-        "resize":"größe bildgröße kleiner verkleinern",
-        "fit":"dateigröße komprimieren", "finder":"farbe finden", "shades":"farbtöne", "rotate":"drehen spiegeln",
-        "convert":"bild konvertieren umwandeln", "mega":"konvertieren umwandeln", "count":"zeichen wörter zählen"
-    ]
-    func matches(_ query: String) -> Bool {
-        let terms = [title, sub, id, type, tags ?? "", group, category, Self.aliases[id] ?? ""].joined(separator: " ")
-        return query.split(whereSeparator: { $0.isWhitespace }).allSatisfy {
-            terms.localizedStandardContains(String($0))
         }
     }
 
@@ -129,25 +109,110 @@ struct MacCatalog {
     ]
     let tools: [MacTool]
     let icons: [String: String]
-    static func read(from root: URL) throws -> MacCatalog {
-        let decoder = JSONDecoder()
-        let items = try decoder.decode([MacTool].self, from: Data(contentsOf: root.appendingPathComponent("en.json")))
-        let icons = try decoder.decode([String: String].self, from: Data(contentsOf: root.appendingPathComponent("icons.json")))
-        let active = items.filter { $0.disabled != true }
-        guard !active.isEmpty, Set(active.map(\.id)).count == active.count else {
-            throw QError("The QUANT tool catalog is missing or contains duplicate IDs.")
+    private let index: [String: SearchEntry]
+
+    func tool(_ id: String) -> MacTool? { index[id]?.tool }
+
+    // Keep normalization off the keystroke path. The searchable text is built
+    // once, after adapting the names and descriptions for this platform.
+    private struct SearchEntry {
+        let tool: MacTool
+        let name: String
+        let originalName: String?
+        let alias: String
+        let metadata: String
+
+        init(_ source: MacTool, lookup: (String) -> String) {
+            var tool = source
+            tool.adapt()
+            let english = tool.title, subtitle = tool.sub
+            tool.localize(using: lookup)
+            self.tool = tool
+            name = words(tool.title).joined(separator: " ")
+            originalName = english == tool.title ? nil : words(english).joined(separator: " ")
+            alias = folded(aliases[tool.id] ?? "")
+            var related = [tool.id, tool.sub, tool.type, tool.tags ?? "", tool.group, tool.category]
+            if let originalName { related.append(originalName) }
+            if tool.sub != subtitle { related.append(subtitle) }
+            metadata = name + " " + alias + " " + folded(related.joined(separator: " "))
         }
+    }
+
+    private static func folded(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                     locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func words(_ text: String) -> [Substring] {
+        folded(text).replacingOccurrences(of: "→", with: " to ")
+            .split { !$0.isLetter && !$0.isNumber }
+    }
+
+    func search(_ query: String, in tools: [MacTool]) -> [MacTool] {
+        guard !query.allSatisfy(\.isWhitespace) else { return tools }
+        guard query.contains(where: { $0.isLetter || $0.isNumber }) else { return [] }
+        // Both sides are folded once. A locale-aware substring search would
+        // redo that work for every token on every tool.
+        let terms = Self.words(query).map(String.init)
+        let phrase = terms.joined(separator: " ")
+        let compact = terms.joined()
+
+        // Return opens the first result. Keep the page order (including Recent) for ties.
+        func rank(_ tool: MacTool) -> Int? {
+            guard let entry = index[tool.id] else { return nil }
+            if entry.name == phrase || entry.originalName == phrase { return 0 }
+            if tool.id == compact { return 1 }
+            if entry.name.hasPrefix(phrase) { return 2 }
+            if terms.allSatisfy({ entry.name.range(of: $0, options: .literal) != nil }) { return 3 }
+            if entry.alias.hasPrefix(phrase) { return 4 }
+            return terms.allSatisfy { entry.metadata.range(of: $0, options: .literal) != nil } ? 5 : nil
+        }
+        return tools.compactMap { tool in rank(tool).map { (tool, $0) } }
+            .sorted { $0.1 < $1.1 }.map { $0.0 }
+    }
+
+    // Put the primary search synonym first, ahead of related keywords.
+    private static let aliases = [
+        "capture":"bildschirmaufnahme aufnahme aufnehmen aufzeichnen recorder", "clipping":"clips aufnahme aufzeichnen",
+        "paper":"dokumente drucken seiten zusammenfügen komprimieren scannen", "mixer":"lautstärke lautsprecher",
+        "ocr":"texterkennung bildschirmtext", "translate":"übersetzer übersetzen übersetzung sprache",
+        "cutout":"hintergrund entfernen freistellen", "phone":"handy dateien teilen", "disk":"speicherplatz festplatte",
+        "screenshot":"bildschirmfoto aufnehmen", "microphone":"mikrofon",
+        "narration":"sprache aufnehmen sprachaufnahme stimmenaufnahme", "clicker":"autoklicker auto klicker maus klicken klicks wiederholen",
+        "sorter":"sortieren ordner", "duplicate":"doppelte dateien duplikate", "qr":"qr code erstellen",
+        "limiter":"begrenzen", "watch":"stoppuhr", "countdown":"timer", "password":"passwort", "units":"größen umrechnen",
+        "uninstall":"uninstaller deinstallieren", "antiscreenshare":"anti screen share privacy cover bildschirmschutz bildschirm schwärzen",
+        "touchpad":"fernbedienung maus handy touchpad trackpad iphone fernsteuern",
+        "speaker":"lautsprecher wifi speaker wlan handy iphone ton systemton audio",
+        "display":"display color bildschirmfarben farben monitor einstellen gamma wärme",
+        "restore":"wiederherstellen papierkorb gelöscht retten gelöschte dateien zurücklegen", "netcheck":"geschwindigkeit internet speedtest",
+        "voice":"stimme ändern effekte stimmverzerrer", "wifimic":"virtual microphone wlan handy handymikrofon telefon iphone android smartphone",
+        "wificam":"handykamera handy-kamera handy als webcam iphone android smartphone wlan-kamera",
+        "second":"virtual display spiegeln monitor bildschirm", "fps":"bildrate bildfrequenz bilder pro sekunde",
+        "clipboard":"universal clipboard zwischenablage", "compress":"komprimieren dateigröße",
+        "resize":"größe bildgröße kleiner verkleinern",
+        "fit":"dateigröße komprimieren", "finder":"farbe finden", "shades":"farbtöne", "rotate":"drehen spiegeln",
+        "convert":"bild konvertieren umwandeln", "mega":"konvertieren umwandeln", "count":"zeichen wörter zählen wortzähler wortanzahl"
+    ].mapValues { keywords in
+        let ascii = keywords.replacingOccurrences(of: "ä", with: "ae")
+            .replacingOccurrences(of: "ö", with: "oe").replacingOccurrences(of: "ü", with: "ue")
+            .replacingOccurrences(of: "ß", with: "ss")
+        return ascii == keywords ? keywords : keywords + " " + ascii
+    }
+
+    static func prepare(_ active: [MacTool], icons: [String: String],
+                        lookup: (String) -> String = QLanguage.catalog) -> MacCatalog {
         let order = Dictionary(uniqueKeysWithValues: preferred.enumerated().map { ($0.element, $0.offset) })
         let list = active.sorted { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }.map {
-            var tool = $0
-            tool.adapt()
-            return tool
+            SearchEntry($0, lookup: lookup)
         }
-        return MacCatalog(tools: list, icons: icons)
+        let index = Dictionary(uniqueKeysWithValues: list.map { ($0.tool.id, $0) })
+        return MacCatalog(tools: list.map(\.tool), icons: icons, index: index)
     }
     static let bundled: Result<Self, Error> = Result {
         guard let ui = Bundle.main.resourceURL?.appendingPathComponent("ui") else { throw QError("Missing app resources.") }
-        return try read(from: ui)
+        let icons = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: ui.appendingPathComponent("icons.json")))
+        return try prepare(ToolCatalog.bundled.get().tools, icons: icons)
     }
 }
 

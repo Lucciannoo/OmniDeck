@@ -6,6 +6,8 @@ import VideoToolbox
 /// One instance per camera stream. Feed all access units in order on the pipe
 /// queue. Only the resulting images may be coalesced for the preview.
 final class BridgeVideoDecoder {
+    // Baseline up to level 4.0, including the 1088 coded rows of a 1080p picture.
+    private static let maxBlocks = 8192
     private var stream: Stream?
 
     func reset() { stream = nil }
@@ -78,7 +80,7 @@ final class BridgeVideoDecoder {
                 // multiple slices but reject a second picture in the same packet.
                 let first = bytes[range.lowerBound + 1] & 0x80 != 0
                 guard range.count >= 3, first == slices.isEmpty, keyFrame == (type == 5),
-                      !keyFrame || header & 0x60 != 0, slices.count < 80 * 80 else {
+                      !keyFrame || header & 0x60 != 0, slices.count < BridgeVideoDecoder.maxBlocks else {
                     throw Failure.malformed
                 }
                 slices.append(range)
@@ -115,7 +117,10 @@ final class BridgeVideoDecoder {
             self.parameters = parameters
             format = try CMVideoFormatDescription(h264ParameterSets: parameters, nalUnitHeaderLength: 4)
             let size = format.dimensions
-            guard (1...1280).contains(size.width), (1...1280).contains(size.height) else {
+            let width = Int(size.width), height = Int(size.height)
+            guard (1...1920).contains(width), (1...1920).contains(height),
+                  width * height <= 1920 * 1080,
+                  ((width + 15) / 16) * ((height + 15) / 16) <= BridgeVideoDecoder.maxBlocks else {
                 throw Failure.dimensions
             }
             let attributes: [CFString: Any] = [

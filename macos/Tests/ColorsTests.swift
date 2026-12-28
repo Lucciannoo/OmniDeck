@@ -1,4 +1,4 @@
-// Build with Shared.swift and Colors.swift. The sole argument is an existing scratch directory.
+// Run with python3 macos/test.py QUANT.app --only ColorsTests. The sole argument is an existing scratch directory.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 
 @main enum QColorsTests {
     static func main() async throws {
+        let monochrome = QColorContrast(QColorRGB(0, 0, 0), QColorRGB(255, 255, 255))
+        precondition(monochrome.display(in: Locale(identifier: "de_DE")) == "21,00 : 1")
+        precondition(monochrome.display(in: Locale(identifier: "en_US")) == "21.00 : 1")
         guard CommandLine.arguments.count == 2 else { throw QError("Pass a scratch directory.") }
         let started = ContinuousClock.now
         let scratch = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -26,6 +29,7 @@ import UniformTypeIdentifiers
         try await palette(url)
         try await profilesAndDamage(url)
         try await exports(scratch)
+        try await stagedExports(scratch)
         print("All six color tools passed in \(ContinuousClock.now - started).")
     }
 
@@ -57,6 +61,11 @@ import UniformTypeIdentifiers
     private static func contrast() {
         let color = QColorRGB(136, 204, 255)
         let white = QColorRGB(255, 255, 255), black = QColorRGB(0, 0, 0)
+        for channel in UInt8.min...UInt8.max {
+            let swatch = QColorRGB(channel, channel, channel)
+            let labelRatio = swatch.contrast(with: swatch.labelInk)
+            precondition(labelRatio >= 4.5 && labelRatio == max(swatch.contrast(with: black), swatch.contrast(with: white)))
+        }
         precondition(white.contrast(with: black) == 21 && black.contrast(with: white) == 21)
         precondition(color.contrast(with: color) == 1)
         precondition(white.contrast(with: QColorRGB(118, 118, 118)) >= 4.5)
@@ -77,18 +86,21 @@ import UniformTypeIdentifiers
         print("contrast: sRGB transfer curve, ratio symmetry, labels and decisions near 3, 4.5 and 7.")
     }
 
+    // src/tools.rs enumerates -5...5, starting five sixths of the way to black.
+    private static let ramp = ["#010822", "#031045", "#051967", "#07218A", "#0929AC", "#0B32CF",
+                               "#3354D7", "#5C76DF", "#8598E7", "#ADBAEF", "#D6DCF7"]
+
     private static func shades() {
         let color = QColorRGB(11, 50, 207)
         let shades = color.shades
         precondition(shades.count == 11 && shades[5] == color)
-        for i in 1..<shades.count { precondition(shades[i - 1].luminance > shades[i].luminance) }
-        precondition(shades.map(\.hex) == ["#D6DCF7", "#ADBAEF", "#8598E7", "#5C76DF", "#3354D7",
-                                           "#0B32CF", "#0929AC", "#07218A", "#051967", "#031045", "#010822"])
+        for i in 1..<shades.count { precondition(shades[i - 1].luminance < shades[i].luminance) }
+        precondition(shades.map(\.hex) == ramp)
         // Compare all channel values against the original single-precision blend.
         for n in UInt8.min...UInt8.max {
             let result = QColorRGB(n, n, n).shades
             for step in -5...5 {
-                let target: Float = step < 0 ? 255 : 0
+                let target: Float = step < 0 ? 0 : 255
                 let expected = UInt8(Float(n) + (target - Float(n)) * Float(abs(step)) / 6)
                 precondition(result[step + 5] == QColorRGB(expected, expected, expected))
             }
@@ -270,9 +282,12 @@ import UniformTypeIdentifiers
         }
         try write([31, 63, 95, 1, 31, 63, 95, 254, 31, 63, 95, 128], width: 3, to: url)
         let photo = try await QColorPhoto.read(url, paletteOnly: false)
-        precondition(photo.sample(x: 0, y: 0)?.hexa == "#1F3F5F01" && photo.sample(x: 0, y: 0)?.opacity == "0.4%")
-        precondition(photo.sample(x: 1, y: 0)?.hexa == "#1F3F5FFE" && photo.sample(x: 1, y: 0)?.opacity == "99.6%")
-        precondition(photo.sample(x: 2, y: 0)?.hexa == "#1F3F5F80" && photo.sample(x: 2, y: 0)?.opacity == "50.2%")
+        let english = Locale(identifier: "en_US")
+        let german = Locale(identifier: "de_DE")
+        precondition(photo.sample(x: 2, y: 0)?.opacity(in: german).filter { !$0.isWhitespace } == "50,2%")
+        precondition(photo.sample(x: 0, y: 0)?.hexa == "#1F3F5F01" && photo.sample(x: 0, y: 0)?.opacity(in: english) == "0.4%")
+        precondition(photo.sample(x: 1, y: 0)?.hexa == "#1F3F5FFE" && photo.sample(x: 1, y: 0)?.opacity(in: english) == "99.6%")
+        precondition(photo.sample(x: 2, y: 0)?.hexa == "#1F3F5F80" && photo.sample(x: 2, y: 0)?.opacity(in: english) == "50.2%")
         print("finder: EXIF 1–8, actual cropped pixel values, invisible RGB, alpha extremes and coordinate mapping.")
     }
 
@@ -370,8 +385,6 @@ import UniformTypeIdentifiers
     private static func exports(_ scratch: URL) async throws {
         let a = QColorRGB(11, 50, 207), b = QColorRGB(186, 27, 108)
         let gradient = "linear-gradient(273deg, #0B32CF, #BA1B6C)"
-        let ramp = ["#D6DCF7", "#ADBAEF", "#8598E7", "#5C76DF", "#3354D7", "#0B32CF",
-                    "#0929AC", "#07218A", "#051967", "#031045", "#010822"]
         let lines = ramp.enumerated().map { "  --shade-\($0.offset + 1): \($0.element);" }.joined(separator: "\n")
         let cases: [(QColorOutput, String, String)] = [
             (.color(a), "#0B32CF", ":root {\n  --color: #0B32CF;\n}"),
@@ -404,5 +417,73 @@ import UniformTypeIdentifiers
         } catch is CancellationError {}
         precondition(!FileManager.default.fileExists(atPath: target.path))
         print("exports: byte-for-byte contents of 10 CSS/TXT files, copy strings, collision and cancellation handling.")
+    }
+
+    // Exercise the common writer at points a pre-cancelled task cannot reach.
+    private static func stagedExports(_ scratch: URL) async throws {
+        let fm = FileManager.default
+        let folder = scratch.appendingPathComponent("Shared exports Ž", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let target = folder.appendingPathComponent("Palette.css")
+        let bytes = Data("partial".utf8)
+        func contents() throws -> [String] { try fm.contentsOfDirectory(atPath: folder.path) }
+        do {
+            _ = try Q.writeExport(to: target) { file in
+                try file.write(contentsOf: bytes)
+                precondition(!fm.fileExists(atPath: target.path))
+                throw POSIXError(.ENOSPC)
+            }
+            throw QError("A failed write published a partial export.")
+        } catch let error as POSIXError where error.code == .ENOSPC {}
+        guard try contents().isEmpty else { throw QError("A failed export left files behind.") }
+
+        let cancelled = Task {
+            try Q.writeExport(to: target) { file in
+                try file.write(contentsOf: bytes)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        do {
+            _ = try await cancelled.value
+            throw QError("Cancellation before publication was ignored.")
+        } catch is CancellationError {}
+        guard try contents().isEmpty else { throw QError("A cancelled export left files behind.") }
+
+        let other = Data("other writer".utf8)
+        do {
+            _ = try Q.writeExport(to: target) { file in
+                try file.write(contentsOf: bytes)
+                try other.write(to: target, options: .withoutOverwriting)
+            }
+            throw QError("An export replaced another writer's output.")
+        } catch CocoaError.fileWriteFileExists {}
+        guard try contents() == [target.lastPathComponent], try Data(contentsOf: target) == other else {
+            throw QError("A collision changed the other file or left a staged export.")
+        }
+        // A successful export should have the same default sharing permissions
+        // as a file created directly in this folder, including the user’s umask.
+        let fresh = folder.appendingPathComponent("New #2.css")
+        _ = try Q.writeExport(bytes, to: fresh)
+        func mode(_ url: URL) throws -> Int? {
+            try fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        }
+        guard try mode(fresh) == mode(target), try Data(contentsOf: fresh) == bytes,
+              try contents().count == 2 else { throw QError("Export modes or bytes changed.") }
+
+        // Swapping the selected folder while writing must not leave the staging
+        // file in the old folder or publish anything in its replacement.
+        let moved = scratch.appendingPathComponent("Moved exports", isDirectory: true)
+        do {
+            _ = try Q.writeExport(to: folder.appendingPathComponent("Another.css")) { file in
+                try file.write(contentsOf: bytes)
+                try fm.moveItem(at: folder, to: moved)
+                try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            }
+            throw QError("An export ignored a destination change.")
+        } catch let error as QError where error.message.contains("folder changed") {}
+        guard try contents().isEmpty, try fm.contentsOfDirectory(atPath: moved.path).count == 2 else {
+            throw QError("An export left data behind after its folder was replaced.")
+        }
+        print("Shared export writer passed failures, cancellation, collisions, permissions and folder changes.")
     }
 }

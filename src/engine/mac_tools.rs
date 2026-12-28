@@ -67,7 +67,12 @@ pub fn tool(name: &str) -> PathBuf {
         if name == "soffice" {
             dirs.push("/Applications/LibreOffice.app/Contents/MacOS".into());
         }
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/homebrew/opt/ffmpeg-full/bin", "/usr/bin"].map(PathBuf::from));
+        // Match Q.folders in macos/Sources/Shared.swift. Preview and export
+        // need the same codec set when both FFmpeg formulae are installed.
+        dirs.extend([
+            "/opt/homebrew/opt/ffmpeg-full/bin", "/opt/homebrew/bin",
+            "/usr/local/opt/ffmpeg-full/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"
+        ].map(PathBuf::from));
         if let Some(path) = env::var_os("PATH") {
             dirs.extend(env::split_paths(&path).filter(|p| p.is_absolute()));
         }

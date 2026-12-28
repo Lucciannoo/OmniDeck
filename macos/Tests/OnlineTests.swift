@@ -11,55 +11,155 @@ enum OnlineTests {
         let opt, action: String?
     }
 
-    private static let links: [(platform: String, input: String, expected: String)] = [
-        ("yt", " youtu.be/abcdefghijk?si=test ", "https://www.youtube.com/watch?v=abcdefghijk"),
-        ("yt", "https://m.youtube.com/shorts/abc-def_123#t=20", "https://www.youtube.com/watch?v=abc-def_123"),
-        ("yt", "http://YOUTUBE.COM/watch?list=demo&v=abcdefghijk&t=2", "https://www.youtube.com/watch?v=abcdefghijk"),
-        ("yt", "www.youtube.com/embed/abcdefghijk", "https://www.youtube.com/watch?v=abcdefghijk"),
-        ("tiktok", "https://m.tiktok.com/@demo.name/video/1234567890123456789?share=test",
-         "https://www.tiktok.com/@demo.name/video/1234567890123456789"),
-        ("tiktok", "vm.tiktok.com/ZM123456/", "https://vm.tiktok.com/ZM123456/"),
-        ("tiktok", "vt.tiktok.com/ZY123456/?ref=tracking", "https://vt.tiktok.com/ZY123456/"),
-        ("tiktok", "www.tiktok.com/t/ZM123456/", "https://www.tiktok.com/t/ZM123456/"),
-        ("twitch", "m.twitch.tv/videos/123?t=12", "https://www.twitch.tv/videos/123"),
-        ("twitch", "clips.twitch.tv/ExampleClip", "https://clips.twitch.tv/ExampleClip"),
-        ("twitch", "twitch.tv/demo/clip/ABC-def", "https://www.twitch.tv/demo/clip/ABC-def"),
-        ("kick", "kick.com/demo?clip=clip_EXAMPLE&t=1", "https://kick.com/demo/clips/clip_EXAMPLE"),
-        ("kick", "https://www.kick.com/demo/videos/00000000-0000-0000-0000-000000000000",
-         "https://kick.com/demo/videos/00000000-0000-0000-0000-000000000000"),
-        ("instagram", "instagram.com/demo.user/reels/A_B-12/?igsh=abc", "https://www.instagram.com/reel/A_B-12/"),
-        ("instagram", "www.instagram.com/p/ABC123/", "https://www.instagram.com/p/ABC123/"),
-        ("streamable", "streamable.com/e/abcd?ref=test", "https://streamable.com/abcd"),
-        ("streamable", "www.streamable.com/123", "https://streamable.com/123"),
-        ("dailymotion", "dai.ly/x1234", "https://www.dailymotion.com/video/x1234"),
-        ("dailymotion", "www.dailymotion.com/video/x123_test", "https://www.dailymotion.com/video/x123"),
-        ("twitter", "x.com/Example/status/123456?s=20", "https://twitter.com/Example/status/123456"),
-        ("twitter", "https://mobile.twitter.com/Example/status/123456/video/2", "https://twitter.com/Example/status/123456/video/2"),
-        ("twitter", "x.com/i/status/123/photo/1", "https://twitter.com/i/status/123")
-    ]
+    private struct Links: Decodable {
+        struct Link: Decodable { let platform, input, expected: String }
+        let valid: [Link]
+        let invalid: [String]
+    }
 
-    private static let rejected = [
-        "", "file:///tmp/test", "http://127.0.0.1/123", "data:text/html,test", "ftp://x.com/name/status/123",
-        "https://x.com@evil.example/user/status/123", "https://user:pass@x.com/name/status/123",
-        "https://x.com:123/name/status/123", "https://x.com.evil.example/user/status/123",
-        "https://x.com/user/status/123\n--exec", "https://x.com/user/status/123/likes/1",
-        "x.com/user/status/123/video/x", "x.com/user/status/example", "x.com/user",
-        "youtube.com/playlist?list=123", "youtube.com/watch?v=abcdefghijk&v=abcdefg1234",
-        "youtube.com/watch?v=abc", "youtube.com/watch?v=abcdefghij%2F", "youtu.be/abcdefghijk/extra",
-        "vm.tiktok.com.example.com/abcdef", "tiktok.com/@demo/live", "tiktok.com/music/Example-123",
-        "twitch.tv/name", "twitch.tv/videos/test", "twitch.tv/name/clips", "kick.com/name",
-        "kick.com/name?clip=clip_A%2FB", "kick.com/name/videos/not-a-uuid", "kick.com/name/clips/clip_",
-        "instagram.com/demo/", "instagram.com.example.org/p/abc", "instagram.com/p/a%2Fb",
-        "streamable.com/user/test", "streamable.com.evil.example/123", "streamable.com/..",
-        "dai.ly/a%2Fb", "dailymotion.com/playlist/x123", "dailymotion.com/video/../x123",
-        "https://www.youtube.com/watch?v=" + String(repeating: "a", count: 8192)
-    ]
+    private static let fixtures = try! JSONDecoder().decode(Links.self,
+        from: Data(contentsOf: URL(fileURLWithPath: "tests/public_links.json")))
+    private static let links = fixtures.valid
+    private static let rejected = fixtures.invalid + ["youtu.be/abcdefghijk?x=" + String(repeating: "a", count: 8192)]
+
+    @MainActor private final class RetryObserver {
+        var task: Task<URL, Error>?
+    }
+
+    @MainActor
+    private static func checkFallbacks() async throws {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+            .appendingPathComponent("retry-fixture-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("downloads", isDirectory: true)
+        try fm.createDirectory(at: downloads, withIntermediateDirectories: false)
+        let log = root.appendingPathComponent("attempts")
+        let script = #"""
+        printf '%s|%s\n' "${PWD##*/}" "$2" >> "$1"
+        echo partial > media.mp4.part
+        case "$2" in
+          single) echo 'FORMATS:{"ids":["hls"],"selected":"hls"}'; echo 'ERROR: fragment 2 not found, unable to continue' >&2 ;;
+          multiple) echo 'FORMATS:{"ids":["hls","360"],"selected":"hls-5"}'; echo 'ERROR: fragment 2 not found, unable to continue' >&2 ;;
+          unsafe) echo 'FORMATS:{"ids":["a","b"],"selected":"a]/b"}'; echo 'ERROR: fragment 2 not found, unable to continue' >&2 ;;
+          pair) echo 'FORMATS:{"ids":["hls","360"],"selected":"137+201"}'; echo 'ERROR: fragment 2 not found, unable to continue' >&2 ;;
+          inspect) printf '%s\n' "$4" >> "$1"; echo 'ERROR: unable to download video data: HTTP Error 404' >&2 ;;
+          again) printf '%s\n' "$4" >> "$1"
+                 echo 'FORMATS:{"ids":["low","mid"],"selected":"mid"}'
+                 echo 'ERROR: fragment 2 not found, unable to continue' >&2 ;;
+          unknown) echo 'FORMATS:NA'; echo 'ERROR: fragment 2 not found, unable to continue' >&2 ;;
+          blocked) echo 'ERROR: unable to download video data: HTTP Error 404' >&2
+                   echo 'ERROR: HTTP Error 429' >&2 ;;
+          restricted) echo 'ERROR: Sign in, cookies=SECRET' >&2 ;;
+          format) echo 'ERROR: Requested format is not available' >&2 ;;
+          space) echo 'ERROR: No space left on device' >&2 ;;
+          network) echo 'ERROR: network timed out' >&2 ;;
+          *) echo 'ERROR: unable to download video data: HTTP Error 404' >&2 ;;
+        esac
+        exit 1
+        """#
+        func args(_ mode: String) -> [String] { ["-c", script, "fixture", log.path, mode] }
+        func attempts() throws -> [String] {
+            try String(contentsOf: log, encoding: .utf8).split(whereSeparator: \.isNewline).map(String.init)
+        }
+        func checkClean() throws {
+            guard try fm.contentsOfDirectory(atPath: downloads.path).isEmpty else {
+                throw QError("A failed retry left temporary files")
+            }
+        }
+        let request = OnlineDownload(tool: OnlineTool("ytvideo")!, choice: "720") { _, _ in }
+        let shell = URL(fileURLWithPath: "/bin/sh")
+        try Data().write(to: log)
+        do {
+            _ = try await request.receive(UUID(), from: shell, arguments: args("preferred"), in: downloads,
+                                          fallbacks: [args("combined"), args("checked"), args("extra")])
+            throw QError("A failed transfer was published")
+        } catch {
+            guard error.localizedDescription.contains("Couldn’t download") else { throw error }
+        }
+        let lines = try attempts()
+        let stages = lines.map { $0.components(separatedBy: "|").first ?? "" }
+        let modes = lines.map { $0.components(separatedBy: "|").last ?? "" }
+        guard Set(stages).count == 3, modes == ["preferred", "combined", "checked"] else {
+            throw QError("Retries did not use three separate bounded stages")
+        }
+        try checkClean()
+        // Skip exactly one known broken rendition. Do not copy composite
+        // or untrusted IDs into yt-dlp's format expression.
+        let selector = "bv[height<=720]+ba/b"
+        for rendition in ["multiple", "unknown", "unsafe", "pair"] {
+            try Data().write(to: log)
+            do {
+                _ = try await request.receive(UUID(), from: shell, arguments: args(rendition), in: downloads,
+                                              fallbacks: [args("inspect") + ["-f", selector]])
+                throw QError("A failed transfer was published")
+            } catch {
+                guard error.localizedDescription.contains("Couldn’t download") else { throw error }
+            }
+            let expected = rendition == "multiple" ? "(\(selector))[format_id!=hls-5]" : selector
+            let commands = try attempts()
+            guard commands.count == 3, commands.last == expected else {
+                throw QError("Unexpected alternative format selection")
+            }
+            try checkClean()
+        }
+        try Data().write(to: log)
+        do {
+            _ = try await request.receive(UUID(), from: shell, arguments: args("multiple"), in: downloads,
+                                          fallbacks: [args("combined"), args("again") + ["-f", selector]])
+            throw QError("A failed transfer was published")
+        } catch {
+            guard error.localizedDescription.contains("Couldn’t download") else { throw error }
+        }
+        let retried = try attempts()
+        let first = "(\(selector))[format_id!=hls-5]"
+        guard retried.count == 5, retried[2] == first, retried[4] == first + "[format_id!=mid]" else {
+            throw QError("The recovery selector chose a broken rendition again")
+        }
+        try checkClean()
+        for (mode, expected) in [("single", "Couldn’t download"), ("blocked", "limiting requests"), ("restricted", "protected"),
+                                 ("format", "requested format"), ("space", "Free some space"),
+                                 ("network", "Couldn’t reach")] {
+            try Data().write(to: log)
+            do {
+                _ = try await request.receive(UUID(), from: shell, arguments: args(mode), in: downloads,
+                                              fallbacks: [args("combined"), args("checked")])
+                throw QError("A failed transfer was published")
+            } catch {
+                guard error.localizedDescription.contains(expected), !error.localizedDescription.contains("SECRET") else {
+                    throw error
+                }
+            }
+            guard try attempts().count == 1 else { throw QError("A terminal error triggered a retry") }
+            try checkClean()
+        }
+
+        try Data().write(to: log)
+        let observer = RetryObserver()
+        let cancelled = OnlineDownload(tool: OnlineTool("ytvideo")!, choice: "720") { status, _ in
+            if status.hasPrefix("Trying another") { observer.task?.cancel() }
+        }
+        observer.task = Task {
+            try await cancelled.receive(UUID(), from: shell, arguments: args("preferred"), in: downloads,
+                                        fallbacks: [args("combined")])
+        }
+        do {
+            _ = try await observer.task!.value
+            throw QError("A cancelled retry completed")
+        } catch is CancellationError {
+            guard try attempts().count == 1 else { throw QError("Cancellation launched another attempt") }
+        }
+        observer.task = nil
+        try checkClean()
+        print("Verified bounded retries, isolated stages, terminal errors and cancellation.")
+    }
 
     @MainActor
     private static func checkIndependentProgress(_ folder: URL) async throws {
         let marker = folder.appendingPathComponent("finish")
         var started = false
-        let slow = OnlineDownload(tool: OnlineTool("ytvideo")!, link: "", choice: "720") { status, percent in
+        let slow = OnlineDownload(tool: OnlineTool("ytvideo")!, choice: "720") { status, percent in
             if status.hasPrefix("Downloading video ·") && percent == nil { started = true }
         }
         let shell = URL(fileURLWithPath: "/bin/sh")
@@ -78,7 +178,7 @@ enum OnlineTests {
 
         var retry = false
         var advanced = false
-        let fast = OnlineDownload(tool: OnlineTool("ytaudio")!, link: "", choice: "128") { status, percent in
+        let fast = OnlineDownload(tool: OnlineTool("ytaudio")!, choice: "128") { status, percent in
             if status.contains("Retrying") { retry = true }
             if status.hasPrefix("Downloading audio ·") && percent == 25 { advanced = true }
         }
@@ -109,17 +209,27 @@ enum OnlineTests {
         let original = Data("existing download".utf8)
         try original.write(to: saved)
 
-        let replaced = try OnlineStage(in: root)
-        try fm.moveItem(at: replaced.url, to: root.appendingPathComponent("moved"))
-        try fm.createSymbolicLink(at: replaced.url, withDestinationURL: downloads)
+        try ACLFixture.allow(downloads, inheritable: true)
+        let shared = try QExportStage(in: downloads)
+        let partial = shared.workspace.appendingPathComponent("media.mp4.part")
+        try original.write(to: partial)
+        guard try !ACLFixture.present(shared.workspace), try !ACLFixture.present(partial),
+              try ACLFixture.present(downloads) else {
+            throw QError("Download staging inherited the output folder's sharing rules")
+        }
+        shared.discard()
+        let replaced = try QExportStage(in: root)
+        try fm.moveItem(at: replaced.workspace, to: root.appendingPathComponent("moved"))
+        try fm.createSymbolicLink(at: replaced.workspace, withDestinationURL: downloads)
+        defer { _ = unlink(replaced.workspace.path) }
         replaced.discard()
-        guard !replaced.isOriginal, try fm.destinationOfSymbolicLink(atPath: replaced.url.path) == downloads.path,
+        guard !replaced.isOriginal, try fm.destinationOfSymbolicLink(atPath: replaced.workspace.path) == downloads.path,
               try Data(contentsOf: saved) == original else { throw QError("Followed a replacement symlink") }
 
         // A process can exit before the consumer starts reading stdout. Cover that
         // race without any packaged dependency, including on the minimal CI build.
         var exits = 0
-        let empty = OnlineDownload(tool: OnlineTool("ytvideo")!, link: "", choice: "720") { _, _ in }
+        let empty = OnlineDownload(tool: OnlineTool("ytvideo")!, choice: "720") { _, _ in }
         for _ in 0..<12 {
             guard OnlineJobs.start({ id in
                 do {
@@ -142,15 +252,16 @@ enum OnlineTests {
             let fixture = quitting
                 ? #"trap 'exit 0' TERM; (trap '' TERM; /bin/sleep 0.1; echo 'QUANT:downloading|175|1000|NA|50|h264|none'; exec /bin/sleep 7) & echo "$$ $!" > media.mp4.part; wait"#
                 : #"trap '' TERM; /bin/sleep 7 & echo "$$ $!" > media.mp4.part; echo 'QUANT:downloading|175|1000|NA|50|h264|none'; wait"#
+            let location = root.appendingPathComponent("stage-\(UUID().uuidString)")
             var received = false
             var cancelled = false
-            let operation = OnlineDownload(tool: OnlineTool("ytvideo")!, link: "", choice: "720") { _, percent in
+            let operation = OnlineDownload(tool: OnlineTool("ytvideo")!, choice: "720") { _, percent in
                 if percent == 17.5 { received = true }
             }
             guard let task = OnlineJobs.start({ id in
                 do {
                     _ = try await operation.receive(id, from: URL(fileURLWithPath: "/bin/sh"),
-                                                    arguments: ["-c", fixture], in: downloads)
+                                                    arguments: ["-c", #"pwd -P > "$1"; "# + fixture, "fixture", location.path], in: downloads)
                 } catch is CancellationError {
                     cancelled = true
                 } catch {
@@ -161,16 +272,19 @@ enum OnlineTests {
             let clock = ContinuousClock()
             let started = clock.now
             while !received && clock.now < started + .seconds(2) { try await Task.sleep(for: .milliseconds(20)) }
-            guard received, let stage = try fm.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil)
-                .first(where: { $0.lastPathComponent.hasPrefix(".quant-download-") }) else {
-                throw QError("Missing synthetic progress")
+            guard received else { throw QError("Missing synthetic progress") }
+            let stage = URL(fileURLWithPath: try String(contentsOf: location, encoding: .utf8)
+                .trimmingCharacters(in: .newlines), isDirectory: true)
+            guard UUID(uuidString: stage.lastPathComponent) != nil, try !ACLFixture.present(stage),
+                  try !ACLFixture.present(stage.appendingPathComponent("media.mp4.part")) else {
+                throw QError("Download attempt did not have a private workspace")
             }
             let ids = try String(contentsOf: stage.appendingPathComponent("media.mp4.part"), encoding: .utf8)
                 .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
             guard ids.count == 2, ids.allSatisfy({ $0 > 1 }) else { throw QError("Missing child PIDs") }
             try fm.createSymbolicLink(at: stage.appendingPathComponent("link"), withDestinationURL: saved)
             let stopped = clock.now
-            if quitting { await DownloadPanel.prepareForQuit() }
+            if quitting { await OnlineJobs.prepareForQuit() }
             else { task.cancel() }
             while clock.now < stopped + .milliseconds(2400) && (!cancelled || ids.contains { kill($0, 0) == 0 }) {
                 try await Task.sleep(for: .milliseconds(20))
@@ -259,7 +373,8 @@ enum OnlineTests {
                 name = line.lowercased()
             }
         }
-        for (site, _, url) in links {
+        for link in links {
+            let (site, url) = (link.platform, link.expected)
             let supported = OnlineTool(site + "video")!.site.extractors.components(separatedBy: ",")
             guard !(matches[url] ?? []).isDisjoint(with: supported) else {
                 throw QError("No matching packaged extractor for \(url)")
@@ -281,14 +396,15 @@ enum OnlineTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         var progress = [Double]()
         var phases = [String]()
-        let request = OnlineDownload(tool: tool, link: link.input, choice: choice) { status, percent in
+        let request = OnlineDownload(tool: tool, choice: choice) { status, percent in
             if let percent { progress.append(percent) }
             phases.append(status)
         }
         guard let downloader = Q.executable("yt-dlp"), let ffmpeg = Q.executable("ffmpeg") else {
             throw QError("Missing packaged media helpers")
         }
-        var args = try tool.arguments(for: request.link, choice: choice, ffmpeg: ffmpeg, node: Q.executable("node"))
+        let plan = try await tool.plan(for: link.input, choice: choice)
+        var args = tool.arguments(for: plan, ffmpeg: ffmpeg, node: Q.executable("node"))
         guard args.suffix(2) == ["--", link.expected], !args.contains("--enable-file-urls") else {
             throw QError("Incorrect production URL or protocol settings")
         }
@@ -352,13 +468,16 @@ enum OnlineTests {
         await task.value
         guard let result else { throw QError("Missing result for \(entry.id)") }
         let output = try result.get()
+        guard try output.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties != nil else {
+            throw QError("Missing download metadata for \(entry.id)")
+        }
         guard output.deletingLastPathComponent().path == Q.outputDirectory.path,
               output.lastPathComponent.hasPrefix("Fixture - Clip- red → blue-"),
               output.pathExtension == tool.fileExtension, progress.contains(100),
               phases.contains(where: { $0.hasPrefix("Preparing ") }),
               phases.contains(where: { $0.hasPrefix("Resizing ") }) == (choice == "360"),
               phases.contains(where: { $0.hasPrefix("Encoding MP3 ") }) == (entry.id == "tiktokaudio") else {
-            throw QError("Unexpected file name or phases for \(entry.id): \(output.lastPathComponent) \(phases)")
+            throw QError(verbatim: "Unexpected file name or phases for \(entry.id): \(output.lastPathComponent) \(phases)")
         }
         if entry.id == "streamableaudio",
            try Data(contentsOf: output) != Data(contentsOf: scratch.appendingPathComponent("low.mp3")) {
@@ -390,7 +509,7 @@ enum OnlineTests {
         let source = scratch.appendingPathComponent("source file.mp4")
         let folder = Q.outputDirectory
         let ffmpeg = ["-nostdin", "-v", "error", "-n", "-threads", "1"]
-        let task = OnlineDownload(tool: OnlineTool("streamablevideo")!, link: "", choice: "720") { _, _ in }
+        let task = OnlineDownload(tool: OnlineTool("streamablevideo")!, choice: "720") { _, _ in }
         let copy = URL(fileURLWithPath: "/bin/cp")
         let rotated = scratch.appendingPathComponent("rotated.mp4")
         _ = try await Q.run("ffmpeg", ffmpeg + [
@@ -423,7 +542,7 @@ enum OnlineTests {
         let bytes = try Data(contentsOf: stream)
         try bytes.prefix(bytes.count / 2).write(to: stream)
         let before = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
-        let audio = OnlineDownload(tool: OnlineTool("ytaudio")!, link: "", choice: "192") { _, _ in }
+        let audio = OnlineDownload(tool: OnlineTool("ytaudio")!, choice: "192") { _, _ in }
         let short = scratch.appendingPathComponent("low.mp3")
         let shell = URL(fileURLWithPath: "/bin/sh")
         let script = #"/bin/cp "$1" "$2"; echo "TRANSFER:$3"; echo 'QUANT:downloading|512|NA|NA|500|h264|aac'"#
@@ -448,7 +567,7 @@ enum OnlineTests {
 
     @MainActor
     private static func checkFailures(_ scratch: URL) async throws {
-        let task = OnlineDownload(tool: OnlineTool("tiktokvideo")!, link: "", choice: "clean") { _, _ in }
+        let task = OnlineDownload(tool: OnlineTool("tiktokvideo")!, choice: "clean") { _, _ in }
         let wrong = scratch.appendingPathComponent("wrong-container.mp4")
         _ = try await Q.run("ffmpeg", [
             "-v", "error", "-nostdin", "-n", "-i", scratch.appendingPathComponent("source file.mp4").path,
@@ -477,7 +596,7 @@ enum OnlineTests {
                 throw QError("Failure changed a completed download or left partial files")
             }
         }
-        let audio = OnlineDownload(tool: OnlineTool("tiktokaudio")!, link: "", choice: "128") { _, _ in }
+        let audio = OnlineDownload(tool: OnlineTool("tiktokaudio")!, choice: "128") { _, _ in }
         do {
             _ = try await audio.receive(UUID(), from: URL(fileURLWithPath: "/bin/cp"),
                                         arguments: [scratch.appendingPathComponent("noise.m4a").path, "media.mp3"],
@@ -524,6 +643,60 @@ enum OnlineTests {
         print("Verified split tracks, first carousel item, live filtering, clean source and MP3 limits.")
         try await checkFailures(scratch)
         try await checkPlaybackAndTruncation(scratch)
+        try await checkRecoveredMedia(source, scratch: scratch, folder: folder)
+    }
+
+    @MainActor
+    private static func checkRecoveredMedia(_ source: URL, scratch: URL, folder: URL) async throws {
+        let log = scratch.appendingPathComponent("retry-attempts")
+        try Data().write(to: log)
+        let script = #"""
+        printf '%s|%s\n' "${PWD##*/}" "$2" >> "$1"
+        if [ "$2" = preferred ]; then
+            echo partial > media.mp4.part
+            echo 'ERROR: unable to download video data: HTTP Error 404' >&2
+            exit 1
+        fi
+        if [ -e media.mp4.part ]; then exit 2; fi
+        /bin/cp "$3" media.mp4 || exit 3
+        echo 'TITLE:"Recovered fixture"'
+        """#
+        func args(_ mode: String) -> [String] { ["-c", script, "fixture", log.path, mode, source.path] }
+        let request = OnlineDownload(tool: OnlineTool("ytvideo")!, choice: "720") { _, _ in }
+        let output = try await request.receive(UUID(), from: URL(fileURLWithPath: "/bin/sh"),
+            arguments: args("preferred"), in: folder, fallbacks: [args("combined"), args("checked")])
+        defer { try? FileManager.default.removeItem(at: output) }
+        let lines = try String(contentsOf: log, encoding: .utf8).split(whereSeparator: \.isNewline)
+        let stages = lines.map { $0.components(separatedBy: "|").first ?? "" }
+        guard lines.count == 2, Set(stages).count == 2,
+              output.lastPathComponent.hasPrefix("Recovered fixture-"),
+              try Data(contentsOf: output) == Data(contentsOf: source) else {
+            throw QError("Recovered media or stage isolation was incorrect")
+        }
+        guard let downloader = Q.executable("yt-dlp"), let ffmpeg = Q.executable("ffmpeg") else {
+            throw QError("Missing packaged media helpers")
+        }
+        let metadata = scratch.appendingPathComponent("fallback.info.json")
+        let manifest: [String: Any] = [
+            "id": "fallback", "title": "Local fallback", "is_live": false, "duration": 1,
+            "extractor": "youtube",
+            "formats": [["url": source.absoluteString, "ext": "mp4", "format_id": "combined",
+                         "width": 768, "height": 432, "vcodec": "avc1.4d401f", "acodec": "mp4a.40.2"]]
+        ]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: metadata)
+        for mode in [OnlineTool.FormatMode.combined, .checked] {
+            let plan = try await request.tool.plan(for: "youtu.be/abcdefghijk", choice: "720")
+            var args = request.tool.arguments(for: plan, ffmpeg: ffmpeg,
+                                                  node: nil, mode: mode)
+            args.removeLast(2)
+            // Replace the public URL with a generated file-only manifest.
+            args += ["--enable-file-urls", "--proxy", "http://127.0.0.1:1", "--load-info-json", metadata.path]
+            let local = try await request.receive(UUID(), from: downloader, arguments: args, in: folder)
+            guard try local.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 > 0 else {
+                throw QError("Fallback selector produced an empty file")
+            }
+            try FileManager.default.removeItem(at: local)
+        }
     }
 
     @MainActor static func main() async throws {
@@ -546,18 +719,24 @@ enum OnlineTests {
             precondition((entry.opt ?? "") == tool.defaultChoice)
             precondition((entry.options ?? [:]) == Dictionary(uniqueKeysWithValues: tool.choices.map { ($0, tool.label($0)) }))
 
-            for (source, input, expected) in links {
-                let actual = tool.canonicalURL(input)
+            for link in links {
+                let (source, input, expected) = (link.platform, link.input, link.expected)
+                let actual = try? await tool.plan(for: input, choice: tool.defaultChoice).url
                 precondition(actual == (platform == source ? expected : nil), "\(entry.id) mishandled \(input)")
-                if let actual { precondition(tool.canonicalURL(actual) == actual) }
+                if let actual {
+                    let canonical = try await tool.plan(for: actual, choice: tool.defaultChoice).url
+                    precondition(canonical == actual)
+                }
             }
             for bad in rejected {
-                precondition(tool.canonicalURL(bad) == nil, "\(entry.id) accepted \(bad)")
+                let disallowed = try? await tool.plan(for: bad, choice: tool.defaultChoice)
+                precondition(disallowed == nil, "\(entry.id) accepted \(bad)")
             }
 
             let sample = links.first { $0.platform == platform }!
             for choice in tool.choices.isEmpty ? [""] : tool.choices {
-                let args = try tool.arguments(for: sample.input, choice: choice, ffmpeg: ffmpeg, node: node)
+                let plan = try await tool.plan(for: sample.input, choice: choice)
+                let args = tool.arguments(for: plan, ffmpeg: ffmpeg, node: node)
                 func value(_ option: String) -> String {
                     guard let index = args.firstIndex(of: option), index + 1 < args.count else {
                         fatalError("Missing \(option) in \(entry.id)")
@@ -587,13 +766,36 @@ enum OnlineTests {
                         precondition(value("-f").split(separator: "/").allSatisfy { $0.contains("[format_note!*=?watermarked]") })
                     }
                 }
+                for mode in [OnlineTool.FormatMode.combined, .checked] {
+                    let fallback = tool.arguments(for: plan, ffmpeg: ffmpeg, node: node, mode: mode)
+                    func fallbackValue(_ option: String) -> String? {
+                        guard let i = fallback.firstIndex(of: option), i + 1 < fallback.count else { return nil }
+                        return fallback[i + 1]
+                    }
+                    precondition(fallback.suffix(2) == ["--", sample.expected])
+                    precondition(fallbackValue("--use-extractors") == tool.site.extractors)
+                    precondition(fallbackValue("--match-filters") == "!is_live")
+                    precondition(fallback.contains("--check-formats") == (mode == .checked))
+                    precondition(fallback.contains("--no-cookies") && fallback.contains("--no-cookies-from-browser"))
+                    if tool.audio {
+                        precondition(fallbackValue("--audio-quality") == choice + "K")
+                    } else {
+                        let selector = fallbackValue("-f") ?? ""
+                        if Int(choice) != nil { precondition(selector.contains("[height<=\(choice)]")) }
+                        if choice == "clean" {
+                            precondition(selector.split(separator: "/").allSatisfy {
+                                $0.contains("[format_note!*=?watermarked]")
+                            })
+                        }
+                    }
+                }
                 count += 1
             }
             for bad in ["720;foo", "--exec", "NaN", "9999", "128\n-o"] {
-                let invalid = try? tool.arguments(for: sample.input, choice: bad, ffmpeg: ffmpeg, node: nil)
+                let invalid = try? await tool.plan(for: sample.input, choice: bad)
                 precondition(invalid == nil)
             }
-            let invalid = try? tool.arguments(for: "https://example.invalid", choice: tool.defaultChoice, ffmpeg: ffmpeg, node: nil)
+            let invalid = try? await tool.plan(for: "https://example.invalid", choice: tool.defaultChoice)
             precondition(invalid == nil)
         }
         print("Verified \(entries.count) online tools, \(count) quality choices and \(links.count + rejected.count) URL fixtures per tool offline.")
@@ -608,8 +810,9 @@ enum OnlineTests {
                 "--local-manifests", scratch.path, "-outputDirectory", scratch.appendingPathComponent("Saved").path
             ]))
         } else {
-            print("Local media fixtures require packaged yt-dlp, FFmpeg and ffprobe.")
+            print("SKIP check · Local media fixtures require packaged yt-dlp, FFmpeg and ffprobe.")
         }
+        try await checkFallbacks()
         try await checkCancellation()
     }
 }

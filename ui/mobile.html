@@ -3,18 +3,53 @@
 <title>QUANT</title>
 <style>
 *{box-sizing:border-box}body{margin:auto;max-width:680px;background:#0d0d11;color:white;font:16px system-ui;padding:20px}
+/* Avoid the status-bar and bottom gesture strips at the scroll limits. */
+html:not(.camera-page) body{
+  padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right))
+          max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left))
+}
 header,.row{display:flex;align-items:center;gap:8px;justify-content:space-between}b{color:#61e5b2}h1{font-size:24px;margin-top:30px}
 button,textarea,#pad{font:inherit;border:1px solid #35353e;background:#1b1b22;color:white;border-radius:13px;width:100%;margin:6px 0;padding:13px}
 button{font-weight:600;touch-action:manipulation;cursor:pointer}header button{width:auto}button:active,.primary{background:#68eabe;color:#0c1a14}button:disabled{opacity:.55}
 #status{color:#afafbd;word-break:break-word}#code{font:bold 36px monospace;letter-spacing:6px}#pad{height:36vh;touch-action:none;user-select:none;display:grid;place-items:center;background:radial-gradient(#30303c 1px,transparent 1px) 0 0/14px 14px}
 video,img,#videoDisplay{object-fit:contain;max-height:54vh;width:100%;border-radius:12px;background:black}img:fullscreen,#videoDisplay:fullscreen{max-height:100vh;height:100vh}
 textarea{resize:vertical;min-height:84px} [hidden]{display:none!important}
-#quality button{padding:12px 3px;font-size:15px;min-width:0}#camera{display:block;max-height:42svh}#quality{gap:6px}
+/* Keep Stop and Flip in reach in both orientations. Reserve the space for
+   two lines of metrics so a bitrate update never moves a button. */
+.camera-page body{
+  --top:max(12px,env(safe-area-inset-top));--bottom:max(12px,env(safe-area-inset-bottom));
+  padding:var(--top) max(14px,env(safe-area-inset-right)) var(--bottom) max(14px,env(safe-area-inset-left))
+}
+.camera-page #title{margin:14px 0 5px}
+.camera-page #status{
+  line-height:19px;min-height:38px;margin:0 0 12px;font-size:14px;font-variant-numeric:tabular-nums;white-space:pre-line
+}
+.camera-page #media{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.camera-page #media button{margin:0;min-height:44px}
+#camera,#quality{grid-column:1/-1}
+#camera{display:block;height:clamp(128px,100svh - var(--top) - var(--bottom) - 276px,58svh);max-height:none}
+#quality{gap:6px}
+#quality button{padding:10px 1px;font-size:clamp(13px,3.8vw,15px);min-width:0;white-space:nowrap}
+@media (orientation:landscape) and (max-height:540px) and (min-width:470px){
+  .camera-page body{display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:10px}
+  .camera-page header{grid-column:2;grid-row:1/3;align-self:start}
+  .camera-page header strong,.camera-page #code:empty{display:none}
+  .camera-page #title{margin:0 0 3px;font-size:20px}
+  .camera-page #status{grid-column:1}
+  .camera-page main{grid-column:1/-1}
+  .camera-page #media{
+    grid-template-columns:minmax(0,1fr) clamp(269px,44%,320px);align-items:center;grid-template-rows:1fr auto 1fr
+  }
+  #camera{grid-column:1;grid-row:1/4;height:clamp(158px,100svh - var(--top) - var(--bottom) - 83px,392px)}
+  #quality{grid-column:2;align-self:end;gap:4px}
+  #quality button{font-size:13px}
+  #flip{align-self:start}
+}
 #keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
 #keys button{display:grid;place-items:center;min-height:96px;align-content:center;gap:8px;margin:0;padding:8px 3px;overflow-wrap:anywhere;font-size:14px}
 #keys span{font-size:24px;color:#67ebae}#keys button:active span{color:#111}
 #keys button.hot{border-color:#64e7af;background:#16332d}#keys button.hot:active{color:white}
-body:has(#deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#152722,transparent 380px),#0d0e13;padding:20px 16px}
+body:has(main:not([hidden]) #deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#152722,transparent 380px),#0d0e13;padding:20px 16px}
 #deck h2{color:#9ba9b0;font-size:12px;letter-spacing:1.6px;text-transform:uppercase;margin-top:26px}
 #keys{gap:10px}
 #keys button{border:1px solid #343841;background:linear-gradient(160deg,#23262f,#191b22);border-radius:19px;min-height:clamp(86px,26vw,130px);box-shadow:inset 0 1px #ffffff08,0 5px 12px #0002;transition:transform .1s ease-out,background .15s ease-out}
@@ -29,12 +64,32 @@ body:has(#deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#1527
 #pad{height:clamp(150px,36svh,460px);color:#e1e2ea;white-space:pre-line;text-align:center;line-height:1.55;-webkit-touch-callout:none;-webkit-user-select:none}
 #touchpad .row button{min-width:0;padding:13px 3px}
 @media(prefers-reduced-motion:reduce){#keys button{transition:none}}
+/* Put the connected Mac touchpad first, with typing below the main controls. */
+.touch-page body{display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:8px}
+.touch-page header{grid-column:2;grid-row:1/3;align-self:start}
+.touch-page header strong,.touch-page #code:empty{display:none}
+.touch-page #title{font-size:18px;margin:0 0 2px}
+.touch-page #status{margin:0 0 6px;font-size:14px}
+.touch-page main{grid-column:1/-1}
+@media (min-height:720px) and (max-width:540px){
+  /* Reserve the header and editing rows on taller phones. */
+  .touch-page #touchpad:has(#editing:not([hidden])) #pad{
+    height:clamp(170px,100svh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 464px,36svh)
+  }
+}
+@media (orientation:landscape) and (max-height:540px) and (min-width:540px){
+  .touch-page #touchpad{display:grid;grid-template-columns:minmax(0,1fr) max(252px,46%);column-gap:12px}
+  .touch-page #pad{grid-row:1/3;height:clamp(146px,100svh - 120px,360px)}
+  .touch-page #touchpad>.row{align-self:start}
+  .touch-page #pad+.row{align-self:end;font-size:15px}
+  .touch-page #editing{grid-column:1/-1;margin-top:24px}
+}
 </style>
 <header><strong>✥ &nbsp;QUANT</strong><button id="end"></button></header>
 <h1 id="title"></h1><p id="status"></p><b id="code"></b><main hidden id="main">
 <section id="touchpad"><div id="pad">Touchpad</div><div class="row"><button data-k="left">L</button><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="right">R</button></div>
 <div class="row"><button data-k="prev">⏮</button><button data-k="play">⏯</button><button data-k="next">⏭</button><button data-k="less">−</button><button data-k="more">+</button></div>
-<div class="row"><button data-k="back">Page Up</button><button data-k="forward">Page Down</button></div><div class="row"><button data-k="cursorLeft">←</button><button data-k="space">␣</button><button data-k="cursorRight">→</button><button data-k="erase" id="erase">⌫</button><button data-k="delete">Del</button></div><textarea id="type" maxlength="400" rows="2"></textarea><button id="typeSend" class="primary"></button></section>
+<div id="editing"><div class="row"><button data-k="back">Page Up</button><button data-k="forward">Page Down</button></div><div class="row"><button data-k="cursorLeft">←</button><button data-k="space">␣</button><button data-k="cursorRight">→</button><button data-k="erase" id="erase">⌫</button><button data-k="delete">Del</button></div><textarea id="type" maxlength="400" rows="2"></textarea><button id="typeSend" class="primary"></button></div></section>
 <section id="clipboard"><textarea readonly id="text" rows="6"></textarea><button class="primary" id="copy"></button>
 <textarea id="paste" maxlength="16000"></textarea><button id="send"></button></section>
 <section id="deck"><h2 id="profile"></h2><div id="keys"></div><p id="feedback" role="status"></p></section>
@@ -43,12 +98,19 @@ body:has(#deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#1527
 <button id="testTone"></button><p id="toneResult" role="status"></p><p id="soundHelp"></p>
 </section>
 <section id="second"><img id="display" alt=""><canvas hidden id="videoDisplay"></canvas><button id="full"></button></section>
-<section id="media"><video autoplay muted playsinline id="camera"></video><div class="row" id="quality"><button data-size="0" class="primary">Auto</button><button data-size="640">360p</button><button data-size="960">540p</button><button data-size="1280">720p</button></div><button class="primary" id="run"></button><button id="flip"></button></section>
+<section id="media"><video autoplay muted playsinline id="camera"></video><div class="row" id="quality"><button data-size="0" class="primary">Auto</button><button data-size="640">360p</button><button data-size="960">540p</button><button data-size="1280">720p</button><button id="fullHD" data-size="1920" hidden>1080p</button></div><button class="primary" id="run"></button><button id="flip"></button></section>
 </main><script>
 'use strict';
-const api='__API__',mode='__MODE__', el=id=>document.getElementById(id), t=(cs,en)=>document.documentElement.lang==='en'?en:cs;
+// The standard page runs as-is on Windows and Linux. A desktop build can
+// supply presentation options and an optional codec here before pairing.
+/*__QUANT_HOST__*/
+const macSettings=typeof quantMac==='undefined'?null:quantMac;
+if(macSettings)document.documentElement.lang=macSettings.lang;
+const label=en=>macSettings?.labels[en]??(macSettings?en.replace(/\bPC\b/g,'Mac'):en);
+const api='__API__',mode='__MODE__', el=id=>document.getElementById(id);
+const t=(cs,en)=>document.documentElement.lang==='cs'?cs:label(en);
 const statusLine=s=>el('status').textContent=s;
-el('title').textContent=({deck:'QUANT Deck',portal:'QUANT Portal',speaker:'Wi-Fi Speaker',touchpad:'Remote Touchpad',clipboard:'Universal Clipboard',second:'Virtual Display',wificam:'Virtual Camera',wifimic:'Virtual Microphone'})[mode];
+el('title').textContent=label(({deck:'QUANT Deck',portal:'QUANT Portal',speaker:'Wi-Fi Speaker',touchpad:'Remote Touchpad',clipboard:'Universal Clipboard',second:'Virtual Display',wificam:'Virtual Camera',wifimic:'Virtual Microphone'})[mode]);
 el('end').textContent=t('Odpojit','Disconnect');
 const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 let alive=true,stream,audio,processor,front=false,live=false,seqMedia=0,resolution=0;
@@ -100,13 +162,17 @@ async function connect(){
   el('code').textContent='';statusLine(t('Připojeno · Nech stránku otevřenou.','Connected · Keep this page open.'));
   for(const s of document.querySelectorAll('section'))s.hidden=s.id!==(mode.startsWith('wifi')?'media':mode);
   el('main').hidden=false;
+  if(macSettings&&mode==='touchpad')document.documentElement.classList.add('touch-page');
   if(mode==='portal'){
     const path=await (await request('get')).text();
     if(!path.startsWith(api+'p/'))throw Error();
     if(reusable)try{sessionStorage.setItem('quant-entry',JSON.stringify({path,entry:location.pathname}))}catch{}
     alive=false;location.replace(path);return
   }
-  timer=setInterval(()=>{if(!alive)return clearInterval(timer);request('ping').catch(end)},3500);
+  // Mac mirroring already long-polls while visible. A hidden tab should
+  // stop asking the Mac for frames and let the session expire.
+  if(!(mode==='second'&&macSettings))
+    timer=setInterval(()=>{if(!alive)return clearInterval(timer);request('ping').catch(end)},3500);
   if(mode==='deck'){
     let last='';
     while(alive){
@@ -136,7 +202,7 @@ async function connect(){
   if(mode==='second'&&typeof startMacMirror==='function'){
     try{await startMacMirror()}catch{stopMacMirror()}
   }
-  let revision='';
+  let revision='',decodeFailures=0;
   if(mode==='second'||mode==='clipboard')while(alive){
     if(document.hidden){await pause(300);continue}
     const headers={'X-Revision':revision};
@@ -154,13 +220,29 @@ async function connect(){
       const frame=await r.blob();
       if(!alive)return;
       if(document.hidden)continue;
-      const img=el('display'),previous=img.src;
-      img.src=URL.createObjectURL(frame);
+      const img=el('display'),previous=img.src,url=URL.createObjectURL(frame);
+      // Acknowledge only a usable frame. A still window may never send
+      // another revision, so keep its last good picture during retries.
+      if(typeof Image!=='undefined'&&Image.prototype.decode){
+        const candidate=new Image();
+        candidate.src=url;
+        try{await candidate.decode()}
+        catch{
+          URL.revokeObjectURL(url);
+          if(!alive)return;
+          if(document.hidden)continue;
+          if(++decodeFailures>=3){
+            el('end').onclick();
+            statusLine(t('Obraz se nepodařilo zobrazit. Připoj se znovu.','Could not display the shared image. Reconnect to try again.'));
+            return
+          }
+          await pause(100);continue
+        }
+        if(!alive||document.hidden){URL.revokeObjectURL(url);continue}
+      }
+      img.src=url;
       if(previous)URL.revokeObjectURL(previous);
-      revision=next;
-      // Do not fetch ahead of the decoder. The next request receives only
-      // the most recent revision when production outruns this phone.
-      if(img.decode)await img.decode().catch(()=>{});
+      revision=next;decodeFailures=0;
     }
   }
 }
@@ -195,6 +277,8 @@ function flushMotion(){
 function input(k,extra){flushMotion();return queueInput(k,extra)}
 const pad=el('pad');
 if(mode==='touchpad'){
+  // Only the desktop enforces the current session's input policy.
+  el('editing').hidden=!!macSettings&&!macSettings.typing;
   pad.textContent=t('Tažením pohybuj kurzorem\nKlepnutím klikni · Podržením klikni pravým',
                     'Swipe to move\nTap to click · Hold for right-click');
   pad.oncontextmenu=e=>e.preventDefault();
@@ -228,14 +312,27 @@ pad.onpointercancel=pad.onlostpointercapture=e=>{
 pad.onpointerleave=e=>{
   if(pointer===e.pointerId&&!pad.hasPointerCapture?.(pointer))pad.onpointercancel(e)
 };
+const touchNames=macSettings&&mode==='touchpad'?{
+  prev:label('Previous track'),play:label('Play or pause'),next:label('Next track'),
+  less:label('Volume down'),more:label('Volume up'),
+  cursorLeft:label('Left arrow'),space:label('Space'),cursorRight:label('Right arrow'),
+  erase:label('Backspace on PC'),delete:label('Delete forward')
+}:null;
 for(const b of document.querySelectorAll('[data-k]')){
   const k=b.dataset.k;
   if(k==='left')b.textContent=t('Levé','Left');
   if(k==='right')b.textContent=t('Pravé','Right');
   if(k==='up'||k==='down')b.setAttribute?.('aria-label',k==='up'?t('Posuň nahoru','Scroll up'):t('Posuň dolů','Scroll down'));
+  if(touchNames){
+    if(touchNames[k])b.setAttribute?.('aria-label',touchNames[k]);
+    if(k==='back')b.textContent=label('Page Up');
+    if(k==='forward')b.textContent=label('Page Down');
+    if(k==='delete')b.textContent=label('Del')
+  }
   b.onclick=()=>input(k)
 }
 el('type').placeholder=t('Text pro aktivní okno na PC','Text for the active PC window');
+if(touchNames)el('type').setAttribute?.('aria-label',el('type').placeholder);
 el('type').onkeydown=e=>{if(e.key==='Backspace'&&!el('type').value){e.preventDefault();input('erase')}};
 el('erase').title=t('Smazat na PC','Backspace on PC');
 let repeat,hold;
@@ -249,7 +346,20 @@ el('erase').onpointerdown=e=>{
 el('erase').onlostpointercapture=()=>{clearTimeout(hold);clearInterval(repeat)};
 el('erase').oncontextmenu=e=>e.preventDefault();
 el('typeSend').textContent=t('Napsat na PC','Type on PC');
-el('typeSend').onclick=()=>{input('text',{text:el('type').value});el('type').value=''};
+el('typeSend').onclick=async()=>{
+  const field=el('type'),text=field.value;
+  if(!macSettings){input('text',{text});field.value='';return}
+  if(!macSettings.typing||!alive||!text)return;
+  // Match BridgeAction's UTF-16 limit and preserve rejected or edited text.
+  if(text.length>400||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)){
+    statusLine(label('Use one line of up to 400 characters without control characters.'));
+    return
+  }
+  await input('text',{text});
+  if(!alive)return;
+  if(field.value===text)field.value='';
+  statusLine(t('Připojeno · Nech stránku otevřenou.','Connected · Keep this page open.'))
+};
 if(mode==='speaker'){
   const listen=el('listen'),test=el('testTone'),result=el('toneResult'),play=t('Přehrát','Play');
   el('status').setAttribute?.('role','status');
@@ -273,7 +383,7 @@ if(mode==='speaker'){
     if(changed||el('status').textContent!==messages[state])statusLine(messages[state]);
     lastState=state;
     // Only the Mac bridge opts into diagnostics. Never block audio on a report.
-    if('__SPEAKER_STATUS__'!=='1'||(!changed&&now-lastReport<1000)||reportSeq>=2147483647)return;
+    if(!macSettings||(!changed&&now-lastReport<1000)||reportSeq>=2147483647)return;
     lastReport=now;
     reportRead?.abort();reportRead=cancellation();
     request('speaker',JSON.stringify({state,peak,bufferMs,seq:++reportSeq}),{},reportRead?.signal).catch(()=>{});
@@ -325,7 +435,7 @@ if(mode==='speaker'){
   listen.onclick=async()=>{
     if(!alive||listen.disabled)return;
     if(audio){finish('stopped');return}
-    listen.textContent='Stop';result.textContent='';show('starting');
+    listen.textContent=label('Stop');result.textContent='';show('starting');
     let ac;
     try{
       ac=openOutput();
@@ -435,67 +545,105 @@ if(mode==='speaker'){
 }
 const cam=mode==='wificam',video=el('camera');
 el('quality').hidden=video.hidden=el('flip').hidden=!cam;
+if(cam){
+ document.documentElement.classList.add('camera-page');
+ el('quality').setAttribute('role','group');
+ el('quality').setAttribute('aria-label',t('Rozlišení kamery','Camera resolution'));
+}
+// Only the Mac bundle supplies this optional extension. The other platforms
+// and browsers without WebCodecs still negotiate the original JPEG sizes.
+const macCamera=cam&&typeof startVideoUpload==='function';
+const avcCamera=macCamera&&typeof VideoEncoder==='function'&&typeof VideoFrame==='function'&&
+  typeof VideoEncoder.isConfigSupported==='function'&&typeof AbortController==='function';
+if(avcCamera)el('fullHD').hidden=false;
 const reusable=location.pathname.startsWith('/open/');
 function rememberCamera(){
  if(cam&&reusable)try{localStorage.setItem('quant-camera',JSON.stringify({front,resolution}))}catch{}
 }
 if(cam&&reusable)try{
  const prefs=JSON.parse(localStorage.getItem('quant-camera')||'{}');
- if([0,640,960,1280].includes(prefs.resolution))resolution=prefs.resolution;
+ if([0,640,960,1280].includes(prefs.resolution)||(avcCamera&&prefs.resolution===1920))resolution=prefs.resolution;
  front=prefs.front===true;
- for(const x of document.querySelectorAll('[data-size]'))x.classList.toggle('primary',Number(x.dataset.size)===resolution);
 }catch{}
+function markCameraSize(){
+  for(const x of document.querySelectorAll('[data-size]')){
+    const active=Number(x.dataset.size)===resolution;
+    x.classList.toggle('primary',active);
+    x.setAttribute('aria-pressed',String(active));
+  }
+}
+if(cam)markCameraSize();
 for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{
+  if(el('run').disabled||resolution===Number(button.dataset.size)||(!avcCamera&&Number(button.dataset.size)===1920))return;
   resolution=Number(button.dataset.size);rememberCamera();
-  for(const x of document.querySelectorAll('[data-size]'))x.classList.toggle('primary',x===button);
+  markCameraSize();
   if(live){stopMedia();begin()}
 };el('flip').textContent=t('Otočit kameru','Flip camera');
-el('flip').onclick=()=>{front=!front;rememberCamera();if(live){stopMedia();begin()}else statusLine(front?t('Přední','Front'):t('Zadní','Rear'))};
+el('flip').onclick=()=>{if(el('run').disabled)return;front=!front;rememberCamera();if(live){stopMedia();begin()}else statusLine(front?t('Přední','Front'):t('Zadní','Rear'))};
 el('run').textContent=t('Spustit','Start');
 function stopMedia(){
   halt();
-  if(cam)request('clear',undefined,{'X-Sequence':String(++seqMedia)}).catch(end)
+  const stopped=attempt;
+  if(cam)request('clear',undefined,{'X-Sequence':String(++seqMedia)}).catch(()=>{
+    if(stopped===attempt)end()
+  })
 }
 el('run').onclick=()=>live?stopMedia():begin();
-// Auto starts at 540p. Reduce the size of the next frame when encoding or
+// JPEG Auto starts at 540p. Reduce the size of the next frame when encoding or
 // uploading takes too long. Reclaim detail more slowly once the link recovers.
 const cameraLevels=[[960,.73],[960,.55],[768,.52],[640,.49],[512,.50],[480,.45],[384,.42]];
-function startCamera(current){
+function startCamera(current,stop){
   const c=document.createElement('canvas'),g=c.getContext('2d',{alpha:false});
   const running=()=>alive&&live&&stream===current;
-  const abort=cancellation();
+  let abort=cancellation(),epoch=0,failures=0;
+  const deadlines=new Set();
   let callback,raf,watchdog,lastCallback=performance.now(),healthy=0;
   let encoding=false,pending=0,level=0,quality=.73,period=1000/30,due=0;
   let frames=0,since=performance.now(),upload=0,changed=-Infinity,good=0;
-  let previous=-Infinity,probe,signature,compressed;
-  // Only the Mac bundle supplies this optional extension. Old or restricted
-  // browsers keep the independent-frame JPEG path, including during a call.
-  let jpegReason='';
-  if(typeof startVideoUpload==='function'){
-    if(typeof VideoEncoder!=='function'||typeof VideoFrame!=='function'||
-       typeof AbortController!=='function')jpegReason='api';
-    else try{
-      compressed=startVideoUpload({video,current,running,fallback(reason){
-        compressed=null;jpegReason=reason;
+  let previous=-Infinity,lastSample=-Infinity,probe,signature,compressed;
+  let jpegReason=macCamera&&!avcCamera?'api':'',retryAt=Infinity,retried=false;
+  function metrics(codec,w,h,rate,detail){
+    // Leave the second line for measurements, even with a long translation.
+    const tip=resolution&&codec==='JPEG'&&rate<18?t(' · Zkus Auto',' · Try Auto'):'';
+    return (resolution?'':'Auto · ')+codec+' · '+Math.min(w,h)+'p'+tip+'\n'+w+' × '+h+' · '+rate+' fps · '+detail
+  }
+  function startAVC(){
+    try{
+      compressed=startVideoUpload({video,resolution,running,send:request,error:end,reset:retried||seqMedia>0,
+        status(w,h,rate,mbps){statusLine(metrics('H.264',w,h,rate,mbps.toFixed(2)+' Mbit/s'))},
+        fallback(reason){
+        compressed=null;jpegReason=reason;signature=null;
         frames=upload=0;since=performance.now();
+        if(!retried&&['network','transport','order','timeout','stalled','encoder'].includes(reason))retryAt=since+4000;
         statusLine(t('Přepínám na JPEG…','Switching to JPEG…'))
       }})
     }catch{compressed=null;jpegReason='setup'}
   }
-  const track=current.getVideoTracks?.()[0];
-  const stop=()=>{
-    if(!running())return;
-    stopMedia();
-    statusLine(t('Kamera byla zastavena.','Camera stopped. Tap Start to resume.'))
-  };
-  if(track)track.onended=stop;
+  if(avcCamera)startAVC();
+  const detach=stopSending;
   stopSending=()=>{
-    if(track)track.onended=null;
+    detach?.();
+    for(const id of deadlines)clearTimeout(id);
     clearTimeout(watchdog);
     if(callback!=null)video.cancelVideoFrameCallback?.(callback);
     if(raf!=null)cancelAnimationFrame(raf);
     compressed?.stop();abort?.abort()
   };
+  // A lost JPEG or a WebKit toBlob callback must not occupy a slot forever.
+  // Drop both outstanding pictures on timeout. Late callbacks belong to the old epoch.
+  function deadline(ms){
+    if(!macCamera)return ()=>{};
+    const id=setTimeout(()=>{
+      if(!running())return;
+      for(const token of deadlines)clearTimeout(token);
+      deadlines.clear();epoch++;
+      abort?.abort();abort=cancellation();
+      encoding=false;pending=0;signature=null;
+      if(++failures>4)stop()
+    },ms);
+    deadlines.add(id);
+    return ()=>{clearTimeout(id);deadlines.delete(id)}
+  }
   function adapt(sentLevel,delay,encode,now){
     if(resolution||sentLevel!==level||now-changed<300)return;
     if(delay>86||encode>35){
@@ -523,46 +671,84 @@ function startCamera(current){
     if(different)signature=pixels;
     return different
   }
+  // Identical pixels can be a live, stationary subject. OBS clears a stale
+  // image after 1.5 s. On the polling path, require evidence of a newly
+  // presented frame before refreshing it, never just elapsed wall time.
+  let presented;
+  function stillLive(now){
+    if(now-previous<300||video.paused||video.readyState<2)return false;
+    const track=current.getVideoTracks?.()[0];
+    if(!track||track.muted||track.readyState!=='live')return false;
+    const q=video.getVideoPlaybackQuality?.();
+    const count=q?q.totalVideoFrames-q.droppedVideoFrames:video.webkitDecodedFrameCount;
+    const advanced=count>presented;
+    presented=count;
+    return advanced
+  }
   function draw(now,fresh){
     if(!running()||encoding||pending>=2||!video.videoWidth||!video.videoHeight)return;
     if(!fresh&&now+3<due)return;
     due=now-due>period?now+period:due+period;
-    if(!fresh&&raf!=null&&!changedImage())return;
+    // Let both JPEG uploads finish before changing codecs. A slow connection
+    // can otherwise keep one upload alive and prevent the retry indefinitely.
+    if(now>=retryAt){
+      if(pending)return;
+      retried=true;retryAt=Infinity;signature=null;startAVC()
+    }
+    // Both clocks can fire during recovery. Refresh the sampled image even
+    // on a real frame so the next animation tick cannot send it again.
+    // The unextended JPEG sender has no decoder-counter contract. Keep its
+    // normal cadence so a stationary subject cannot expire on the desktop.
+    if(macCamera&&raf!=null){
+      if(changedImage()||fresh)presented=undefined;
+      else if(!compressed?.needsFrame&&!stillLive(now))return
+    }
     previous=now;
+    if(!fresh)lastSample=now;
     if(compressed){compressed.draw(now);return}
-    const sentLevel=level,[limit,q]=resolution?[resolution,quality]:cameraLevels[level];
+    const sentLevel=level,[limit,q]=resolution?[Math.min(1280,resolution),quality]:cameraLevels[level];
     const scale=Math.min(1,limit/Math.max(video.videoWidth,video.videoHeight));
     const w=Math.max(1,Math.round(video.videoWidth*scale)),h=Math.max(1,Math.round(video.videoHeight*scale));
     if(c.width!==w||c.height!==h){c.width=w;c.height=h}
-    const started=performance.now();
+    const started=performance.now(),token=epoch,encoded=deadline(500);
     encoding=true;
     g.drawImage(video,0,0,w,h);
     c.toBlob(b=>{
+      encoded();
+      if(token!==epoch)return;
       encoding=false;
       if(!running())return;
-      if(!b){stop();return}
+      if(!b){
+        // A transient canvas conversion failure should not stop a live Mac feed.
+        signature=null;
+        if(!macCamera||++failures>4)stop();
+        return
+      }
       if(b.size>630000){
         if(!resolution)level=Math.min(cameraLevels.length-1,level+2);
         else if(quality>.35)quality=Math.max(.35,quality-.12);
         else{stop();statusLine(t('Zvol nižší rozlišení.','Choose a lower resolution.'))}
         return
       }
-      const sent=performance.now();
+      const sent=performance.now(),ack=deadline(1200);
       pending++;
       const headers={'X-Sequence':String(++seqMedia)};
       if(jpegReason)headers['X-Camera-Fallback']=jpegReason;
       request('put',b,headers,abort?.signal).then(()=>{
-        if(!running())return;
+        if(!running()||token!==epoch)return;
+        failures=0;
         const now=performance.now(),delay=now-sent,elapsed=now-since;
         frames++;upload+=delay;
         adapt(sentLevel,delay,sent-started,now);
         if(elapsed>=1000){
           const rate=Math.round(1000*frames/elapsed);
-          let message=(resolution?'JPEG · ':'Auto · JPEG · ')+w+' × '+h+' · '+rate+' fps · '+Math.round(upload/frames)+' ms';
-          if(resolution&&rate<18)message+=t(' · Zkus Auto',' · Try Auto');
-          statusLine(message);frames=0;upload=0;since=now
+          statusLine(metrics('JPEG',w,h,rate,Math.round(upload/frames)+' ms'));
+          frames=0;upload=0;since=now
         }
-      }).catch(()=>{if(running())end()}).finally(()=>pending--);
+      }).catch(e=>{
+        if(!running()||token!==epoch)return;
+        if(!macCamera||['401','403','404'].includes(e.message)||++failures>4)end()
+      }).finally(()=>{ack();if(token===epoch)pending--});
     },'image/jpeg',q)
   }
   function fallback(now){
@@ -581,8 +767,10 @@ function startCamera(current){
     const time=performance.now();
     healthy=time-lastCallback<80?healthy+1:0;lastCallback=time;
     if(raf!=null){
-      if(healthy<4)return;
-      cancelAnimationFrame(raf);raf=null
+      // Only yield to a fallback that actually drew recently. WebKit can
+      // suspend animation ticks while slow video callbacks keep arriving.
+      if(healthy>=4){cancelAnimationFrame(raf);raf=null}
+      else if(now-lastSample<80)return;
     }
     // A real callback identifies a new camera frame. In particular a 16 ms
     // callback after a 50 ms one is valid on a 30 Hz source.
@@ -595,50 +783,119 @@ function startCamera(current){
   }else raf=requestAnimationFrame(fallback)
 }
 
+// One 48 kHz clock per recording. Rounding each 1024-frame callback independently
+// adds about 48 ms every two minutes on a 44.1 kHz input.
+function microphonePCM(rate){
+  if(!Number.isFinite(rate)||rate<=0)throw RangeError('Invalid sample rate');
+  const clip=x=>Math.max(-1,Math.min(1,x))*32767;
+  if(rate===48000)return input=>{
+    const pcm=new Int16Array(input.length);
+    for(let i=0;i<pcm.length;i++)pcm[i]=clip(input[i]);
+    return pcm
+  };
+  // Phase measures the distance to the next output in 1/48000 input frames.
+  // Carry at most one sample across callbacks to interpolate at the boundary.
+  let last,phase=rate;
+  return input=>{
+    const pcm=new Int16Array(Math.ceil(input.length*48000/rate)+1);
+    let n=0;
+    for(const x of input){
+      if(last===undefined)pcm[n++]=clip(x);
+      else{
+        while(phase<=48000){
+          pcm[n++]=clip(last+(x-last)*phase/48000);
+          phase+=rate
+        }
+        phase-=48000
+      }
+      last=x
+    }
+    return pcm.slice(0,n)
+  }
+}
+function microphoneBatch(queue){
+  // Low-rate fallback callbacks can exceed the server limit when batched.
+  const packets=[];
+  let room=16384;
+  while(queue.length&&packets.length<4){
+    const next=queue[0];
+    if(next.byteLength>room){
+      if(!packets.length){
+        packets.push(next.slice(0,room));
+        queue[0]=next.slice(room)
+      }
+      break
+    }
+    packets.push(queue.shift());room-=next.byteLength
+  }
+  return packets
+}
 async function begin(){
   const ticket=++attempt;
   el('run').disabled=true;
   try{
     if(!navigator.mediaDevices?.getUserMedia)throw Error(t('Je nutné důvěryhodné HTTPS.','Trusted HTTPS required.'));
-    if(!cam){audio=new AudioContext({sampleRate:48000});await audio.resume()}
+    if(!cam){
+      try{audio=new AudioContext({sampleRate:48000})}
+      catch(error){
+        if(error.name!=='NotSupportedError')throw error;
+        audio=new AudioContext()
+      }
+      await audio.resume()
+    }
     if(!alive||ticket!==attempt)return;
-    const width=resolution||960;
+    const width=resolution||(avcCamera?1920:960);
     const current=await navigator.mediaDevices.getUserMedia(cam?{video:{facingMode:front?'user':'environment',width:{ideal:width},height:{ideal:Math.round(width*9/16)},frameRate:{ideal:30,max:30}}}:{audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
     if(!alive||ticket!==attempt){current.getTracks().forEach(x=>x.stop());return}
-    stream=current;live=true;el('run').textContent='Stop';el('run').disabled=false;
+    stream=current;live=true;el('run').textContent=label('Stop');el('run').disabled=false;
     statusLine(t('Vysílám do PC','Streaming to PC'));
     if(cam){
+      const track=current.getVideoTracks?.()[0];
+      function interrupted(){
+        if(!alive||!live||stream!==current)return;
+        stopMedia();
+        statusLine(t('Kamera byla zastavena.','Camera stopped. Tap Start to resume.'))
+      }
+      stopSending=()=>{if(track)track.onended=track.onmute=null;video.onpause=null};
+      if(track){
+        track.onended=interrupted;
+        if(macCamera)track.onmute=interrupted
+      }
+      if(track?.readyState==='ended')return interrupted();
       video.srcObject=stream;await video.play();
       if(!live||stream!==current)return;
-      startCamera(current);
+      if(macCamera){
+        if(track?.muted||track?.readyState==='ended'||video.paused)return interrupted();
+        video.onpause=()=>{if(video.paused)interrupted()}
+      }
+      startCamera(current,interrupted);
     }else{
       const ac=audio,source=ac.createMediaStreamSource(stream),queue=[],abort=cancellation();
+      const encode=microphonePCM(ac.sampleRate);
       stopSending=()=>{queue.length=0;abort?.abort()};
       let sending=false;
       async function flush(){
         if(sending)return;sending=true;
         try{
           while(queue.length&&stream===current&&live){
-            const packets=queue.splice(0,4);
+            const packets=microphoneBatch(queue);
             await request('put',new Blob(packets),{},abort?.signal);
           }
         }catch{if(stream===current)end()}finally{sending=false}
       }
       function packet(a){
         if(!live||stream!==current)return;
-        const step=ac.sampleRate/48000,p=new Int16Array(Math.round(a.length/step));
-        for(let i=0;i<p.length;i++)p[i]=Math.max(-1,Math.min(1,a[Math.floor(i*step)]))*32767;
+        const p=encode(a);
+        if(!p.length)return;
         if(queue.length>=4)queue.shift();
         queue.push(p.buffer);flush()
       }
       if(ac.audioWorklet){
-        const code="class PCM extends AudioWorkletProcessor{constructor(){super();this.arr=new Float32Array(Math.round(sampleRate/50));this.n=0}process(ins){const a=ins[0][0];if(a)for(const x of a){this.arr[this.n++]=x;if(this.n===this.arr.length){this.port.postMessage(this.arr);this.n=0}}return true}}registerProcessor('pcm',PCM)";
-        const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
         try{
-          await ac.audioWorklet.addModule(url);
+          await ac.audioWorklet.addModule(api+'pcm.js');
           if(stream!==current)return;
           processor=new AudioWorkletNode(ac,'pcm');processor.port.onmessage=e=>packet(e.data)
-        }catch{}finally{URL.revokeObjectURL(url)}
+        }catch{} // Older browsers can still use the script processor below.
       }
       if(stream!==current)return;
       if(!processor){

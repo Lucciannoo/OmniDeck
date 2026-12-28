@@ -136,14 +136,15 @@ enum MicLoopback {
             throw QError("Could not configure a local connection.")
         }
         var address = endpoint(port: port)
-        let result = withUnsafePointer(to: &address) { pointer in
+        let unavailable = QError("Cannot reach w-okada at 127.0.0.1:\(String(port)). Start your local server and check the port.")
+        let status = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                // Capture errno before any other call, including localization.
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 ? 0 : errno
             }
         }
-        let unavailable = QError("Cannot reach w-okada at 127.0.0.1:\(port). Start your local server and check the port.")
-        if result != 0 {
-            guard errno == EINPROGRESS else { throw unavailable }
+        if status != 0 {
+            guard status == EINPROGRESS else { throw unavailable }
             try wait(fd, for: POLLOUT, until: .now + .seconds(1))
             var socketError: Int32 = 0
             var length = socklen_t(MemoryLayout<Int32>.size)

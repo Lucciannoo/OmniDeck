@@ -1,5 +1,4 @@
-import AppKit
-import SwiftUI
+import Foundation
 
 // MARK: - Local transformations
 
@@ -10,15 +9,21 @@ enum QTextMode: String, Sendable {
     case encode = "Encode", decode = "Decode"
     case symbols = "With symbols", plain = "No symbols"
     case auto = "Auto", seconds = "Seconds", milliseconds = "Milliseconds"
+}
 
-    static func choices(_ id: String) -> [Self] {
-        switch id {
-        case "case": [.upper, .lower, .title]
-        case "lines": [.unique, .trim, .sort]
-        case "json": [.format, .minify]
-        case "b64", "urlencode": [.encode, .decode]
-        case "password": [.symbols, .plain]
-        case "epoch": [.auto, .seconds, .milliseconds]
+/// The enum registers the editor's tools with the catalog. A new transform
+/// needs an exhaustive conversion case, but no view or router change.
+enum QTextOperation: String, Sendable, CaseIterable {
+    case count, letterCase = "case", lines, json, b64, urlencode, password, uuid, epoch
+
+    var modes: [QTextMode] {
+        switch self {
+        case .letterCase: [.upper, .lower, .title]
+        case .lines: [.unique, .trim, .sort]
+        case .json: [.format, .minify]
+        case .b64, .urlencode: [.encode, .decode]
+        case .password: [.symbols, .plain]
+        case .epoch: [.auto, .seconds, .milliseconds]
         default: []
         }
     }
@@ -33,28 +38,20 @@ enum QTextResult: Sendable {
         switch self {
         case let .text(value): return value
         case let .count(characters, words, lines):
-            return [(characters, "character"), (words, "word"), (lines, "line")]
-                .map { "\($0) \($1)" + ($0 == 1 ? "" : "s") }
-                .joined(separator: " · ")
+            // The same summary goes to the clipboard in the app's language.
+            let chars = characters == 1 ? String(localized: "1 character") : String(localized: "\(String(characters)) characters")
+            let tokens = words == 1 ? String(localized: "1 word") : String(localized: "\(String(words)) words")
+            let rows = lines == 1 ? String(localized: "1 line") : String(localized: "\(String(lines)) lines")
+            return [chars, tokens, rows].joined(separator: " · ")
         case let .time(local, utc, seconds, _):
             return "\(local) · \(seconds) s\n\(utc)"
         }
     }
 }
 
-// Swift string equality treats composed and decomposed accents as equal. Compare
-// the actual bytes, skipping a scan when SwiftUI reuses the same UTF-8 buffer.
-private func sameTextBytes(_ lhs: String, _ rhs: String) -> Bool {
-    var left = lhs, right = rhs
-    return left.withUTF8 { a in
-        right.withUTF8 { b in
-            a.count == b.count && (a.baseAddress == b.baseAddress || a.elementsEqual(b))
-        }
-    }
-}
-
 struct QTextRequest: Equatable, Sendable {
     let id: String
+    let operation: QTextOperation?
     var input: String
     var mode: QTextMode { didSet { generation = 0 } }
     var amount: Int { didSet { generation = 0 } }
@@ -62,24 +59,52 @@ struct QTextRequest: Equatable, Sendable {
 
     init(_ id: String, _ input: String = "", mode: QTextMode? = nil, amount: Int? = nil) {
         self.id = id
+        operation = QTextOperation(rawValue: id)
         self.input = input
-        self.mode = mode ?? QTextMode.choices(id).first ?? .auto
-        self.amount = amount ?? (id == "password" ? 20 : 1)
+        self.mode = mode ?? operation?.modes.first ?? .auto
+        self.amount = amount ?? (operation == .password ? 20 : 1)
     }
 
-    var generator: Bool { id == "password" || id == "uuid" }
-    var range: ClosedRange<Int> { id == "password" ? 8...256 : 1...100 }
+    var generator: Bool { operation == .password || operation == .uuid }
+    var range: ClosedRange<Int> { operation == .password ? 8...256 : 1...100 }
 
     // Canonically equivalent strings can have different UTF-8 bytes and scalar counts.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.mode == rhs.mode && lhs.amount == rhs.amount &&
-            lhs.generation == rhs.generation && sameTextBytes(lhs.input, rhs.input)
+            lhs.generation == rhs.generation && QEditorBuffer.sameBytes(lhs.input, rhs.input)
+    }
+
+    // Split only after a complete line, so cancellation of a large paste
+    // can release the serial worker without changing Unicode case context.
+    private func uppercase() throws -> String {
+        let span = 128 * 1_024
+        guard input.utf8.count > span else { return input.uppercased() }
+        var result = ""
+        result.reserveCapacity(input.utf8.count)
+        var start = input.startIndex
+        while start < input.endIndex {
+            try Task.checkCancellation()
+            var end = input.endIndex
+            if let limit = input.utf8.index(start, offsetBy: span, limitedBy: end),
+               let lineFeed = input.utf8[limit...].firstIndex(of: 10) {
+                end = input.utf8.index(after: lineFeed)
+            }
+            result += input[start..<end].uppercased()
+            start = end
+        }
+        try Task.checkCancellation()
+        return result
     }
 
     func convert(localTimeZone: TimeZone? = nil) throws -> QTextResult {
         try Task.checkCancellation()
-        switch id {
-        case "count":
+        guard let operation else { throw QError("Choose a text tool.") }
+        let choices = operation.modes
+        guard choices.isEmpty ? mode == .auto : choices.contains(mode) else {
+            throw QError("Choose a valid setting.")
+        }
+        switch operation {
+        case .count:
             var characters = 0, words = 0, lines = input.isEmpty ? 0 : 1
             let lineBreaks = CharacterSet.newlines
             var betweenWords = true, previousCR = false
@@ -94,8 +119,8 @@ struct QTextRequest: Equatable, Sendable {
                 betweenWords = space
             }
             return .count(characters: characters, words: words, lines: lines)
-        case "case":
-            if mode == .upper { return .text(input.uppercased()) }
+        case .letterCase:
+            if mode == .upper { return .text(try uppercase()) }
             // ICU handles context-sensitive mappings such as Greek final sigma.
             // Foundation stops at embedded NULs, so handle each run independently.
             let locale = Locale(identifier: "en_US_POSIX")
@@ -114,7 +139,7 @@ struct QTextRequest: Equatable, Sendable {
                 }
             }
             return .text(result)
-        case "lines":
+        case .lines:
             var seen = Set<Data>()
             var lines: [String] = []
             for (index, part) in input.split(whereSeparator: \.isNewline).enumerated() {
@@ -135,9 +160,9 @@ struct QTextRequest: Equatable, Sendable {
                 }
             }
             return .text(lines.joined(separator: "\n"))
-        case "json":
+        case .json:
             return .text(try json(pretty: mode == .format))
-        case "b64":
+        case .b64:
             if mode == .encode { return .text(Data(input.utf8).base64EncodedString()) }
             // Wrapped Base64 normally consists entirely of ASCII. Strip its
             // whitespace bytes directly. For Unicode, ignore only whitespace
@@ -159,13 +184,13 @@ struct QTextRequest: Equatable, Sendable {
                 throw QError("The decoded data is not UTF-8 text.")
             }
             return .text(text)
-        case "urlencode":
+        case .urlencode:
             let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
             let result = mode == .decode ? input.removingPercentEncoding :
                 input.addingPercentEncoding(withAllowedCharacters: allowed)
             guard let result else { throw QError("Check that each % has two hexadecimal digits and the data is UTF-8.") }
             return .text(result)
-        case "password":
+        case .password:
             guard range.contains(amount) else { throw QError("Choose a length from 8 to 256.") }
             var groups = ["abcdefghijkmnopqrstuvwxyz", "ABCDEFGHJKLMNPQRSTUVWXYZ", "23456789"]
             if mode == .symbols { groups.append("!@#$%&*-_+=?") }
@@ -178,13 +203,11 @@ struct QTextRequest: Equatable, Sendable {
             }
             result.shuffle(using: &random)
             return .text(String(result))
-        case "uuid":
+        case .uuid:
             guard range.contains(amount) else { throw QError("Choose a count from 1 to 100.") }
             return .text((0..<amount).map { _ in UUID().uuidString.lowercased() }.joined(separator: "\n"))
-        case "epoch":
+        case .epoch:
             return try time(in: localTimeZone ?? .current)
-        default:
-            throw QError("Choose a text tool.")
         }
     }
 
@@ -332,13 +355,24 @@ struct QTextRequest: Equatable, Sendable {
     }
 }
 
-// MARK: - Quick tools
-
-// AppKit lays out a whole paragraph at a time. Page unusually long lines
-// (e.g. Base64) by grapheme boundaries, keeping the complete result for actions.
+// AppKit lays out a whole paragraph at a time. Page unusually long lines and
+// large documents by grapheme boundaries, keeping the complete result for actions.
 struct QTextOutput: Sendable {
     let value: QTextResult
+    private static let pageBytes = 128 * 1_024
     private var pages: [Range<String.Index>] = []
+
+    static func needsPreview(_ text: String) -> Bool {
+        text.utf8.count > 512 * 1_024 || hasLongLine(text)
+    }
+
+    /// Character count alone does not bound layout. A single grapheme can
+    /// contain millions of combining marks. Omit a possibly incomplete final cluster.
+    static func preview(_ text: String) -> String {
+        let head = text.unicodeScalars.prefix(2_048)
+        if head.endIndex == text.endIndex { return text }
+        return String(String(head).dropLast()) + "…"
+    }
 
     static func hasLongLine(_ text: String) -> Bool {
         let lineLimit = 128 * 1_024
@@ -353,394 +387,64 @@ struct QTextOutput: Sendable {
 
     init(_ value: QTextResult) throws {
         self.value = value
-        guard case let .text(text) = value, Self.hasLongLine(text) else { return }
+        try Task.checkCancellation()
+        guard case let .text(text) = value, Self.needsPreview(text) else { return }
         var start = text.startIndex
         while start < text.endIndex {
             try Task.checkCancellation()
-            let end = text.index(start, offsetBy: 16_384, limitedBy: text.endIndex) ?? text.endIndex
+            var end = text.index(start, offsetBy: 16_384, limitedBy: text.endIndex) ?? text.endIndex
+            if text.utf8.distance(from: start, to: end) > Self.pageBytes {
+                // Compact pages of emoji without cutting a character in two.
+                // A single oversized cluster gets its own placeholder page.
+                end = text.index(after: start)
+                while end < text.endIndex {
+                    let next = text.index(after: end)
+                    if text.utf8.distance(from: start, to: next) > Self.pageBytes { break }
+                    end = next
+                }
+            }
             pages.append(start..<end)
             start = end
         }
     }
 
+    /// Small multiline text edits normally. Explicitly opening a single
+    /// very long line in NSTextView can otherwise lay out the whole line.
+    static func sectionsForEditing(_ input: String) throws -> QTextOutput? {
+        guard input.utf8.count > 4 * 1_024 * 1_024 || hasLongLine(input) else { return nil }
+        return try QTextOutput(.text(input))
+    }
+
+    /// Keep untouched ranges byte for byte, including oversized clusters
+    /// represented by a placeholder and composed/decomposed accents.
+    func applying(_ edits: [Int: String]) throws -> String {
+        guard !edits.isEmpty else { return value.string }
+        var result = ""
+        result.reserveCapacity(value.string.utf8.count)
+        for page in 0..<pageCount {
+            try Task.checkCancellation()
+            if let text = edits[page], !shortened(on: page) {
+                result += text
+            } else {
+                result += slice(page)
+            }
+        }
+        return result
+    }
+
     var pageCount: Int { max(1, pages.count) }
 
-    func text(on page: Int) -> String {
+    private func slice(_ page: Int) -> Substring {
         let text = value.string
-        guard !pages.isEmpty else { return text }
-        return String(text[pages[min(max(page, 0), pages.count - 1)]])
-    }
-}
-
-private actor QTextWorker {
-    func run(_ request: QTextRequest) throws -> QTextOutput { try QTextOutput(request.convert()) }
-}
-
-struct TextPanel: View {
-    let id: String
-    @State private var request: QTextRequest
-    @State private var worker = QTextWorker()
-    @State private var result: QTextOutput?
-    @State private var page = 0
-    @State private var error: String?
-    @State private var busy = false
-    @State private var emptyClipboard = false
-    @State private var fullInput = false
-    @State private var revealPassword = false
-
-    init(id: String) {
-        self.id = id
-        let input = id == "epoch" ? String(Int(Date().timeIntervalSince1970)) : ""
-        _request = State(initialValue: QTextRequest(id, input))
+        if pages.isEmpty { return text[...] }
+        return text[pages[min(max(page, 0), pages.count - 1)]]
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    let modes = QTextMode.choices(id)
-                    if !modes.isEmpty {
-                        Picker(id == "epoch" ? "Timestamp unit" : "Operation", selection: $request.mode) {
-                            ForEach(modes, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-                    if request.generator { generator } else { editor }
-                }
-                .padding(10)
-            }
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let result {
-                resultBox(result).disabled(busy)
-            } else if busy {
-                ProgressView().controlSize(.small)
-            }
-        }
-        .task(id: request) { [request] in
-            emptyClipboard = false
-            revealPassword = false
-            error = nil
-            guard request.generator ? request.generation > 0 : (id == "count" || !request.input.isEmpty) else {
-                result = nil
-                busy = false
-                return
-            }
-            let coalesceEdits = busy && request.input.utf8.count > 16_384
-            busy = true
-            do {
-                if coalesceEdits { try await Task.sleep(for: .milliseconds(75)) }
-                let value = try await worker.run(request)
-                try Task.checkCancellation()
-                page = 0
-                result = value
-            } catch {
-                if Task.isCancelled { return }
-                result = nil
-                self.error = error.localizedDescription
-            }
-            busy = false
-        }
+    func shortened(on page: Int) -> Bool {
+        !pages.isEmpty && slice(page).utf8.count > Self.pageBytes
     }
 
-    private func replaceInput(_ text: String) {
-        fullInput = false
-        emptyClipboard = false
-        request.input = text
-    }
-
-    @ViewBuilder private var editor: some View {
-        let longLine = id != "epoch" && QTextOutput.hasLongLine(request.input)
-        let preview = longLine && !fullInput
-        HStack {
-            Text(id == "epoch" ? "Timestamp or date" : (preview ? "Input preview" : "Input")).font(.headline)
-            Spacer()
-            if longLine {
-                Button(fullInput ? "Show preview" : "Edit full text", systemImage: fullInput ? "eye" : "pencil") {
-                    fullInput.toggle()
-                }
-            }
-            if id == "epoch" {
-                Button("Now", systemImage: "clock") {
-                    let scale = request.mode == .milliseconds ? 1_000.0 : 1.0
-                    replaceInput(String(Int64(Date().timeIntervalSince1970 * scale)))
-                }
-            }
-            Button("Paste", systemImage: "doc.on.clipboard") {
-                if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
-                    replaceInput(text)
-                } else {
-                    emptyClipboard = true
-                }
-            }
-            .help("Replace the input with text from the clipboard")
-            Button("Clear") { replaceInput("") }
-            .disabled(request.input.isEmpty && !emptyClipboard)
-        }
-        if id == "epoch" {
-            TextField("Unix time or 2026-01-01T12:00:00Z", text: $request.input)
-                .textFieldStyle(.roundedBorder)
-                .font(.body.monospaced())
-                .controlSize(.large)
-        } else {
-            QTextEditor(text: Binding(get: { request.input }, set: { text in
-                // Keep the live editor open during incremental typing.
-                fullInput = abs(text.utf8.count - request.input.utf8.count) < 4_096
-                request.input = text
-            }), editable: true, preview: preview)
-                .frame(height: id == "count" ? 205 : 135)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
-                .overlay(alignment: .topLeading) {
-                    if request.input.isEmpty {
-                        Text(id == "json" ? "Type or paste JSON…" : "Type or paste text…")
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 12).padding(.vertical, 9)
-                            .allowsHitTesting(false)
-                    }
-                }
-            if preview {
-                Text("Showing the beginning of the text. All \(request.input.utf8.count) bytes are included.")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        if emptyClipboard {
-            Text("The clipboard has no text to paste.").foregroundStyle(.secondary)
-        } else if let hint {
-            Text(hint).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var hint: String? {
-        switch id {
-        case "count":
-            "Characters count Unicode code points, including spaces and line endings."
-        case "epoch" where request.mode == .auto:
-            "Auto uses milliseconds for more than 10 digits before the decimal point. Include a time zone with ISO 8601 dates."
-        case "epoch":
-            "Use a decimal point for fractions. Include a time zone with ISO 8601 dates."
-        case "lines":
-            "All modes trim whitespace and remove blank lines. Unique keeps the first copy."
-        case "urlencode":
-            "Enter a URL component. Spaces use %20. Decoding keeps plus signs intact."
-        case "b64" where request.mode == .decode:
-            "Line breaks and whitespace in Base64 are ignored."
-        case "json":
-            "Formatting preserves key order and number precision."
-        default: nil
-        }
-    }
-
-    @ViewBuilder private var generator: some View {
-        let title = id == "password" ? "Length" : "Count"
-        HStack(spacing: 12) {
-            Text(title).font(.headline)
-            Slider(value: Binding(get: { Double(request.amount) }, set: { request.amount = Int($0.rounded()) }),
-                   in: Double(request.range.lowerBound)...Double(request.range.upperBound), step: 1)
-                .accessibilityLabel(title)
-                .accessibilityValue(String(request.amount))
-            Text(String(request.amount)).monospacedDigit().frame(minWidth: 30, alignment: .trailing)
-            Stepper(title, value: $request.amount, in: request.range).labelsHidden()
-        }
-        Text(id == "password" ? "Uses upper and lower case letters and digits 2–9. Omits easily confused characters."
-                              : "Generates random version 4 UUIDs, one per line.")
-            .foregroundStyle(.secondary)
-        HStack {
-            Button("Generate", systemImage: "arrow.triangle.2.circlepath") { request.generation += 1 }
-                .buttonStyle(.borderedProminent)
-            Button("Clear") { request.generation = 0 }
-                .disabled(request.generation == 0)
-            Spacer()
-        }
-    }
-
-    private func resultBox(_ output: QTextOutput) -> some View {
-        let value = output.value
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Result").font(.headline)
-                    if busy { ProgressView().controlSize(.small) }
-                    Spacer()
-                    if id == "password" {
-                        Button(revealPassword ? "Hide" : "Show", systemImage: revealPassword ? "eye.slash" : "eye") {
-                            revealPassword.toggle()
-                        }
-                    } else if id == "urlencode" || id == "b64" {
-                        Button("Reverse", systemImage: "arrow.up.arrow.down") {
-                            replaceInput(value.string)
-                            request.mode = request.mode == .decode ? .encode : .decode
-                        }
-                        .help("Use the result as input and switch direction")
-                        .disabled(value.string.isEmpty)
-                    } else if id == "lines" || id == "case" || id == "json" {
-                        Button("Use as input", systemImage: "arrow.up") { replaceInput(value.string) }
-                            .disabled(value.string.isEmpty)
-                    }
-                    QTextCopy(text: value.string, copyAll: output.pageCount > 1).buttonStyle(.borderedProminent)
-                }
-                switch value {
-                case let .count(characters, words, lines):
-                    HStack {
-                        metric("Characters", characters)
-                        Divider()
-                        metric("Words", words)
-                        Divider()
-                        metric("Lines", lines)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                case let .time(local, utc, seconds, milliseconds):
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                        timeRow("Local time", local)
-                        timeRow("UTC", utc)
-                        timeRow("Whole seconds", String(seconds))
-                        timeRow("Whole milliseconds", String(milliseconds))
-                    }
-                case let .text(text):
-                    if id == "password" {
-                        if revealPassword {
-                            Text(verbatim: text).font(.title3.monospaced()).textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true).privacySensitive()
-                        } else {
-                            Text("••••••••••••••••").font(.title3.monospaced()).accessibilityLabel("Password hidden")
-                        }
-                    } else if text.isEmpty {
-                        Text("The result is empty.").foregroundStyle(.secondary)
-                    } else {
-                        QTextEditor(text: .constant(output.text(on: page)), editable: false)
-                            .id(page)
-                            .frame(height: id == "uuid" && request.amount == 1 ? 36 : 160)
-                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
-                        if output.pageCount > 1 {
-                            HStack {
-                                Text("Page \(page + 1) of \(output.pageCount)").monospacedDigit()
-                                Button("Previous page", systemImage: "chevron.left") { page -= 1 }
-                                    .disabled(page == 0)
-                                Slider(value: Binding(get: { Double(page) }, set: { page = Int($0.rounded()) }),
-                                       in: 0...Double(output.pageCount - 1), step: 1)
-                                    .accessibilityLabel("Result page")
-                                    .accessibilityValue(String(page + 1))
-                                    .frame(maxWidth: 140)
-                                Button("Next page", systemImage: "chevron.right") { page += 1 }
-                                    .disabled(page + 1 >= output.pageCount)
-                                Spacer()
-                                Text("Actions use the full result.").foregroundStyle(.secondary)
-                            }
-                            .labelStyle(.iconOnly)
-                        }
-                    }
-                }
-            }
-            .padding(10)
-        }
-    }
-
-    private func metric(_ name: String, _ amount: Int) -> some View {
-        VStack(spacing: 4) {
-            Text(amount, format: .number).font(.title.monospacedDigit().weight(.medium))
-            Text(name).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func timeRow(_ title: String, _ text: String) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(.secondary)
-            Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            QTextCopy(text: text, detail: title)
-        }
-    }
-}
-
-private struct QTextCopy: View {
-    let text: String
-    var detail: String?
-    var copyAll = false
-    @State private var copied = false
-
-    var body: some View {
-        let action = copyAll ? "Copy full result" : "Copy " + (detail ?? "result")
-        Button {
-            Q.copy(text)
-            copied = true
-        } label: {
-            let item = Label(copied ? "Copied" : (copyAll ? "Copy all" : "Copy"),
-                             systemImage: copied ? "checkmark" : "doc.on.doc")
-            if detail == nil { item } else { item.labelStyle(.iconOnly) }
-        }
-        .disabled(text.isEmpty)
-        .help(copied ? "Copied" : action)
-        .accessibilityLabel(copied ? "Copied" : action)
-        .onChange(of: text) { copied = false }
-        .task(id: copied) {
-            guard copied else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            if !Task.isCancelled { copied = false }
-        }
-    }
-}
-
-// Plain NSTextView keeps smart quotes and automatic substitutions out of JSON and encodings.
-private struct QTextEditor: NSViewRepresentable {
-    @Binding var text: String
-    let editable: Bool
-    var preview = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var current = ""
-        var binding: Binding<String>
-        init(_ value: Binding<String>) { binding = value }
-        func textDidChange(_ notification: Notification) {
-            guard let editor = notification.object as? NSTextView, editor.isEditable else { return }
-            // Snapshot once per edit rather than bridging AppKit's entire
-            // UTF-16 buffer on each SwiftUI state update.
-            current = editor.string
-            current.makeContiguousUTF8()
-            binding.wrappedValue = current
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator($text) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        scroll.drawsBackground = false
-        guard let editor = scroll.documentView as? NSTextView else { return scroll }
-        editor.isRichText = false
-        editor.drawsBackground = false
-        editor.isEditable = editable
-        editor.isSelectable = true
-        editor.allowsUndo = editable
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.isContinuousSpellCheckingEnabled = false
-        editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        editor.textContainerInset = NSSize(width: 7, height: 8)
-        editor.setAccessibilityLabel(editable ? "Input" : "Result")
-        if editable { editor.delegate = context.coordinator }
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.binding = $text
-        guard let editor = scroll.documentView as? NSTextView else { return }
-        editor.isEditable = editable && !preview
-        editor.isSelectable = isEnabled
-        let displayed = preview ? String(text.prefix(2_048)) : text
-        guard !sameTextBytes(context.coordinator.current, displayed) else { return }
-        context.coordinator.current = displayed
-        editor.string = displayed
-        editor.setSelectedRange(NSRange(location: 0, length: 0))
-        // Moving the viewport directly avoids laying out the entire document.
-        scroll.contentView.scroll(to: .zero)
+    func text(on page: Int) -> String {
+        shortened(on: page) ? "…" : String(slice(page))
     }
 }

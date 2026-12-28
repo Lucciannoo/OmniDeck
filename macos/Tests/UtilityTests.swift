@@ -1,7 +1,7 @@
 import CoreImage
 import Foundation
 
-// Compile with Shared.swift and Utilities.swift. All inputs are local, generated
+// Run with python3 macos/test.py QUANT.app --only UtilityTests. All inputs are local, generated
 // fixtures. No windows, clock changes, network or clipboard access are needed.
 @main
 enum UtilityTests {
@@ -14,6 +14,11 @@ enum UtilityTests {
                   ["1024000000 B", "1024000 KB", "1024 MB", "1.024 GB", "0.001024 TB"])
         try check(UtilityNumbers.sizes(" 1,25 ", from: 4)?.first?.line == "1250000000000 B")
         try check(UtilityNumbers.sizes("1", from: 0)?.last?.line == "0.000000000001 TB")
+        let tiny = UtilityNumbers.sizes("1", from: 0)?.last
+        try check(tiny?.localized(in: Locale(identifier: "de_DE")).line == "0,000000000001 TB")
+        try check(tiny?.localized(in: Locale(identifier: "en_US")).line == "0.000000000001 TB")
+        let discount = UtilityNumbers.percentages("40,50", rate: "12.5")?.first
+        try check(discount?.localized(in: Locale(identifier: "de_DE")).line == "12,5 % → 5,0625")
         try check(UtilityNumbers.sizes("0", from: 3)?.allSatisfy { $0.value == "0" } == true)
         let equivalent = ["1234567890123.75", "1234567890.12375", "1234567.89012375",
                           "1234.56789012375", "1.23456789012375"]
@@ -162,7 +167,7 @@ enum UtilityTests {
     }
 
     private static func picker() async throws {
-        var buffer = UtilityEditorBuffer()
+        var buffer = QEditorBuffer()
         let padded = (0..<10_000).map { "  Ticket \($0 % 8_000) – 東京  " }.joined(separator: "\r\n")
         let imported = (padded as NSString) as String
         try check(buffer.replace(with: imported))
@@ -205,9 +210,20 @@ enum UtilityTests {
 
     private static func symbols() async throws {
         let all = await UtilitySymbol.search("")
-        try check(UtilitySymbol.groups.count == 12 && all.count > 800)
+        try check(UtilitySymbol.groups.count >= 12 && all.count > 800)
         try check(all.count == Set(all.map(\.glyph)).count)
-        try check(UtilitySymbol.groups.reduce(0) { $0 + $1.symbols.unicodeScalars.count } == 930)
+        // The displayable subset depends on installed fonts. Validate the
+        // source separately, including collisions Swift treats as one ID.
+        for invalid in [[], ["€", "€"], ["♥\u{FE0F}"], ["Å", "Å"]] {
+            let group: [String: Any] = ["en": "Example", "cs": "Příklad", "symbols": invalid]
+            let data = try JSONSerialization.data(withJSONObject: [group])
+            let rejected = try? UtilitySymbol.decodeGroups(data)
+            try check(rejected == nil)
+        }
+        let sample = Data(#"[{"en":"Example","cs":"Příklad","symbols":["🫐"]}]"#.utf8)
+        let added = try UtilitySymbol.decodeGroups(sample)
+        try check(added.first?.symbols == ["🫐"])
+        try check(UtilitySymbol.groups.reduce(0) { $0 + $1.symbols.count } >= 930)
         for group in UtilitySymbol.groups {
             let matches = await UtilitySymbol.search("", group: group.name)
             try check(!matches.isEmpty && matches.allSatisfy { $0.group == group.name && group.symbols.contains($0.glyph) })
@@ -269,7 +285,7 @@ enum UtilityTests {
 
         // The editor's SwiftUI state and QR render task share this equality
         // check. Canonically equivalent strings can encode different bytes.
-        var input = UtilityEditorBuffer()
+        var input = QEditorBuffer()
         try check(input.replace(with: "Café"))
         let composed = input
         try check(input.replace(with: "Cafe\u{301}"))
@@ -279,12 +295,33 @@ enum UtilityTests {
                         "https://example.test/a?x=3&y=4", "Příliš žluťoučký kůň", "東京 · 🌎\ne\u{301}",
                         "  leading and trailing spaces  \r\n", String(repeating: "a", count: 2331),
                         String(repeating: "9", count: 5596)]
+        for invalid in ["", "2097152\n0", "-1\n0", "24\n" + String(repeating: "1", count: 576),
+                        "21\n" + String(repeating: "1", count: 440), "21\n" + String(repeating: "z", count: 441)] {
+            try check((try? QRCodeImage.raster(invalid, pairing: false)) == nil)
+        }
+        // Compare every pixel including the border. A QR decoder may correct
+        // a few damaged modules and still return the requested payload.
+        let checker = (0..<(21 * 21)).map { $0.isMultiple(of: 2) ? "1" : "0" }.joined()
+        let sample = try QRCodeImage.raster("21\n" + checker, pairing: false)
+        let size = sample.image.width, step = size / 29
+        guard let raw = sample.image.dataProvider?.data as Data? else { throw QError("Missing pixels.") }
+        for y in 0..<size {
+            let my = y / step - 4
+            var expected = Data(repeating: 255, count: size)
+            if (0..<21).contains(my) {
+                for mx in stride(from: my % 2, to: 21, by: 2) {
+                    expected.resetBytes(in: ((mx + 4) * step)..<((mx + 5) * step))
+                }
+            }
+            try check(raw[(y * size)..<((y + 1) * size)].elementsEqual(expected))
+        }
         var exports = Set<URL>()
         for content in payloads {
             let code = try await UtilityQR.render(content)
             let url = try await code.save()
             try check(url.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL)
             try check(url.pathExtension == "png" && exports.insert(url).inserted)
+            try check(try files.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
             let data = try Data(contentsOf: url)
             try check(data == code.png && data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
             try check(code.image.width == code.image.height && code.image.width <= 1024)
@@ -300,25 +337,38 @@ enum UtilityTests {
             try check(image.extent.width == CGFloat(code.image.width) && image.extent.height == image.extent.width)
             try check(result.messageString?.utf8.elementsEqual(content.utf8) == true)
             try check(code.modules == modules)
-            for scale: CGFloat in [1, 2] {
-                let points = code.enlargedSide(displayScale: scale)
-                let pixels = Int(points * scale)
-                try check(points <= 555 && pixels <= code.image.width && pixels % modules == 0 && pixels / modules >= 3)
+            if content.utf8.count >= 2331 {
+                try check(code.compactNeedsZoom(displayScale: 1) && code.compactNeedsZoom(displayScale: 2))
+            } else {
+                try check(!code.compactNeedsZoom(displayScale: 1))
             }
-            // Exercise the non-Retina preview size, including a dense version 40 QR.
-            let side = Int(code.enlargedSide(displayScale: 1))
-            guard let canvas = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
-                                         bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
-                                         bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
-                throw QError("Could not allocate a preview.")
+            let pairing = try await QRCodeImage.render(content, pairing: true)
+            try check(pairing.modules == modules && pairing.image.width <= 396)
+            try check(pairing.image.width % (2 * modules) == 0)
+            try check(pairing.image.width == pairing.image.height)
+            // Match both native previews, including the 1× compact raster
+            // where the densest QR codes have only one pixel per module.
+            for (limit, scale) in [(188, 1), (188, 2), (555, 1), (555, 2)] {
+                let side = limit * scale
+                let points = code.previewSide(maximum: CGFloat(limit), displayScale: CGFloat(scale))
+                let pixels = Int(points * CGFloat(scale))
+                let inset = (side - pixels) / 2
+                try check(pixels <= min(side, code.image.width) && pixels % modules == 0)
+                guard let canvas = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                             bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
+                    throw QError("Could not allocate a preview.")
+                }
+                canvas.setFillColor(gray: 1, alpha: 1)
+                canvas.fill(CGRect(x: 0, y: 0, width: side, height: side))
+                canvas.interpolationQuality = .none
+                canvas.draw(code.image, in: CGRect(x: inset, y: inset, width: pixels, height: pixels))
+                guard let preview = canvas.makeImage(),
+                      let decoded = detector.features(in: CIImage(cgImage: preview)).first as? CIQRCodeFeature else {
+                    throw QError("The QR preview was unreadable at \(limit) pt and \(scale)×.")
+                }
+                try check(decoded.messageString?.utf8.elementsEqual(content.utf8) == true)
             }
-            canvas.interpolationQuality = .none
-            canvas.draw(code.image, in: CGRect(x: 0, y: 0, width: side, height: side))
-            guard let preview = canvas.makeImage(),
-                  let decoded = detector.features(in: CIImage(cgImage: preview)).first as? CIQRCodeFeature else {
-                throw QError("The enlarged QR preview was unreadable.")
-            }
-            try check(decoded.messageString?.utf8.elementsEqual(content.utf8) == true)
         }
         try check(try files.contentsOfDirectory(atPath: folder.path).count == payloads.count)
         for invalid in ["", "\t  \n", String(repeating: "a", count: 2332), String(repeating: "0", count: 5597)] {
@@ -327,7 +377,7 @@ enum UtilityTests {
             } catch is QError { continue }
             throw QError("Accepted invalid QR content.")
         }
-        print("QR: decoded \(exports.count) PNGs and enlarged previews, up to 2331 bytes and 5596 digits. Export failures preserved existing files.")
+        print("QR: decoded \(exports.count) PNGs and compact and enlarged previews at 1× and 2×, up to 2331 bytes and 5596 digits. Export failures preserved existing files.")
     }
 
     @MainActor static func main() async throws {

@@ -1,11 +1,14 @@
 import Darwin
 import AVFoundation
 import Foundation
-import SwiftUI
 
 /// The URL and the output settings are derived from the same catalog entry.
 /// Never forward arbitrary pasteboard text, tracking parameters or filenames to yt-dlp.
 struct OnlineTool {
+    enum FormatMode {
+        case preferred, combined, checked
+    }
+
     enum Site: String {
         case yt, tiktok, twitch, kick, instagram, streamable, dailymotion, twitter
 
@@ -18,7 +21,7 @@ struct OnlineTool {
             case .instagram: "Instagram"
             case .streamable: "Streamable"
             case .dailymotion: "Dailymotion"
-            case .twitter: "X or Twitter"
+            case .twitter: String(localized: "X or Twitter")
             }
         }
 
@@ -37,13 +40,13 @@ struct OnlineTool {
 
         var hint: String {
             switch self {
-            case .yt: "Use a video or Shorts link. Playlist and start time settings are ignored."
-            case .tiktok: "Use a video link or a short link from Share."
-            case .twitch, .kick: "Use a clip or a past broadcast. Live streams are excluded."
-            case .instagram: "Use a Reel or a video post. Only the first video is saved."
-            case .streamable: "Use a link to a single Streamable clip."
-            case .dailymotion: "Use a video link from Dailymotion or dai.ly."
-            case .twitter: "Use a post link to save the first video, or link directly to a video."
+            case .yt: String(localized: "Use a video or Shorts link. Playlist and start time settings are ignored.")
+            case .tiktok: String(localized: "Use a video link or a short link from Share.")
+            case .twitch, .kick: String(localized: "Use a clip or a past broadcast. Live streams are excluded.")
+            case .instagram: String(localized: "Use a Reel or a video post. Only the first video is saved.")
+            case .streamable: String(localized: "Use a link to a single Streamable clip.")
+            case .dailymotion: String(localized: "Use a video link from Dailymotion or dai.ly.")
+            case .twitter: String(localized: "Use a post link to save the first video, or link directly to a video.")
             }
         }
 
@@ -62,155 +65,64 @@ struct OnlineTool {
         }
     }
 
+    let id: String
     let site: Site
     let audio: Bool
+    let choices: [String]
+    let defaultChoice: String
+    private let labels: [String: String]
 
     init?(_ id: String) {
-        guard id.hasSuffix("audio") || id.hasSuffix("video"),
+        guard let tool = ToolCatalog.tool(id) else { return nil }
+        self.init(tool)
+    }
+
+    init?(_ tool: MacTool) {
+        let id = tool.id
+        guard tool.type == "url", id.hasSuffix("audio") || id.hasSuffix("video"),
               let service = Site(rawValue: String(id.dropLast(5))) else { return nil }
+        self.id = id
         site = service
         audio = id.hasSuffix("audio")
+        choices = tool.keys
+        labels = tool.options ?? [:]
+        defaultChoice = tool.opt ?? ""
+        // Only reviewed option kinds can reach a format selector.
+        if !audio && site == .tiktok {
+            guard Set(choices) == ["auto", "clean"] else { return nil }
+        } else if !audio && site == .instagram {
+            guard choices.isEmpty, defaultChoice.isEmpty else { return nil }
+        } else {
+            guard !choices.isEmpty, choices.allSatisfy({ key in
+                guard let n = Int(key), String(n) == key else { return false }
+                return audio ? (32...320).contains(n) : (1...4320).contains(n)
+            }) else { return nil }
+        }
     }
 
     var fileExtension: String { audio ? "mp3" : "mp4" }
-    var choices: [String] {
-        if audio { return ["128", "192", "320"] }
-        switch site {
-        case .instagram: return []
-        case .tiktok: return ["auto", "clean"]
-        case .yt: return ["360", "720", "1080", "2160"]
-        default: return ["360", "720", "1080"]
-        }
-    }
-    var defaultChoice: String {
-        if audio { return "192" }
-        switch site {
-        case .instagram: return ""
-        case .tiktok: return "auto"
-        default: return "1080"
-        }
+    func label(_ choice: String) -> String { labels[choice].map(QLanguage.catalog) ?? choice }
+
+    struct Plan: Decodable {
+        let url: String
+        let preferred, combined, checked: [String]
     }
 
-    func label(_ choice: String) -> String {
-        if audio { return "\(choice) kb/s" }
-        switch choice {
-        case "auto": return "Best available"
-        case "clean": return "No watermark"
-        case "2160": return "4K"
-        default: return "\(choice)p"
-        }
-    }
-
-    func canonicalURL(_ text: String) -> String? {
-        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty, input.utf8.count <= 8192,
-              input.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
-              !input.contains("\\") else { return nil }
-        let raw = input.contains("://") ? input : "https://\(input)"
-        guard let url = URLComponents(string: raw, encodingInvalidCharacters: false),
-              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              let host = url.percentEncodedHost?.lowercased(),
-              url.user == nil, url.password == nil, url.port == nil,
-              !url.percentEncodedPath.contains("%"), !url.percentEncodedPath.contains("//") else { return nil }
-        let path = url.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let parts = path.components(separatedBy: "/")
-        guard let last = parts.last, !last.isEmpty else { return nil }
-
-        func query(_ name: String) -> String? {
-            guard let matches = url.queryItems?.filter({ $0.name == name }), matches.count == 1 else { return nil }
-            return matches[0].value
-        }
-        func matches(_ value: String, _ pattern: String = "[a-zA-Z0-9_-]{1,199}") -> Bool {
-            value.range(of: "\\A(?:\(pattern))\\z", options: .regularExpression) != nil
-        }
-        func on(_ domain: String, _ extra: String...) -> Bool {
-            host == domain || host == "www." + domain || extra.contains(host)
-        }
-
-        switch site {
-        case .yt:
-            let code: String?
-            if host == "youtu.be", parts.count == 1 {
-                code = last
-            } else if on("youtube.com", "m.youtube.com", "music.youtube.com") {
-                if path == "watch" {
-                    code = query("v")
-                } else if parts.count == 2, ["shorts", "embed", "live"].contains(parts[0]) {
-                    code = last
-                } else { return nil }
-            } else { return nil }
-            guard let code, matches(code, "[a-zA-Z0-9_-]{11}") else { return nil }
-            return "https://www.youtube.com/watch?v=\(code)"
-        case .tiktok:
-            if ["vm.tiktok.com", "vt.tiktok.com"].contains(host), parts.count == 1,
-               matches(last, "[a-zA-Z0-9_-]{4,64}") {
-                return "https://\(host)/\(last)/"
-            }
-            guard on("tiktok.com", "m.tiktok.com") else { return nil }
-            if parts.count == 2, parts[0] == "t", matches(last, "[a-zA-Z0-9_-]{4,64}") {
-                return "https://www.tiktok.com/t/\(last)/"
-            }
-            guard parts.count == 3, matches(parts[0], "@[a-zA-Z0-9_.-]{1,64}"),
-                  parts[1] == "video", matches(last, "[0-9]{10,24}") else { return nil }
-            return "https://www.tiktok.com/\(path)"
-        case .twitch:
-            if host == "clips.twitch.tv", parts.count == 1, matches(last) {
-                return "https://clips.twitch.tv/\(last)"
-            }
-            guard on("twitch.tv", "m.twitch.tv") else { return nil }
-            if parts.count == 2, parts[0] == "videos", matches(last, "[0-9]{1,20}") {
-                return "https://www.twitch.tv/videos/\(last)"
-            }
-            guard parts.count == 3, matches(parts[0]), parts[1] == "clip", matches(last) else { return nil }
-            return "https://www.twitch.tv/\(path)"
-        case .kick:
-            guard on("kick.com"), matches(parts[0]) else { return nil }
-            if parts.count == 3, parts[1] == "videos", let uuid = UUID(uuidString: last) {
-                return "https://kick.com/\(parts[0])/videos/\(uuid.uuidString.lowercased())"
-            }
-            let clip: String?
-            if parts.count == 1 { clip = query("clip") }
-            else if parts.count == 3, parts[1] == "clips" { clip = last }
-            else { return nil }
-            guard let clip, matches(clip, "clip_[a-zA-Z0-9_-]{1,194}") else { return nil }
-            return "https://kick.com/\(parts[0])/clips/\(clip)"
-        case .instagram:
-            guard on("instagram.com", "m.instagram.com"), matches(last),
-                  parts.count == 2 || (parts.count == 3 && matches(parts[0], "[a-zA-Z0-9_][a-zA-Z0-9_.]{0,29}")) else { return nil }
-            let kind = parts[parts.count - 2]
-            guard ["p", "tv", "reel", "reels"].contains(kind) else { return nil }
-            return "https://www.instagram.com/\(kind == "reels" ? "reel" : kind)/\(last)/"
-        case .streamable:
-            guard on("streamable.com"), parts.count == 1 || (parts.count == 2 && parts[0] == "e"),
-                  matches(last, "[a-zA-Z0-9]{2,32}") else { return nil }
-            return "https://streamable.com/\(last)"
-        case .dailymotion:
-            guard (on("dailymotion.com") && parts.count == 2 && parts[0] == "video") ||
-                  (host == "dai.ly" && parts.count == 1), matches(last),
-                  let code = last.components(separatedBy: "_").first,
-                  matches(code, "[a-zA-Z0-9]{3,199}") else { return nil }
-            return "https://www.dailymotion.com/video/\(code)"
-        case .twitter:
-            guard on("x.com") || on("twitter.com", "mobile.twitter.com"),
-                  parts.count == 3 || parts.count == 5,
-                  matches(parts[0], "[a-zA-Z0-9_]{1,15}"), parts[1] == "status",
-                  matches(parts[2], "[0-9]{1,20}") else { return nil }
-            var result = "https://twitter.com/\(parts[0])/status/\(parts[2])"
-            if parts.count == 5 {
-                guard ["video", "photo"].contains(parts[3]), matches(last, "[1-9][0-9]?") else { return nil }
-                if parts[3] == "video" { result += "/video/\(last)" }
-            }
-            return result
-        }
-    }
-
-    func arguments(for text: String, choice: String, ffmpeg: URL, node: URL?) throws -> [String] {
-        guard let address = canonicalURL(text) else {
-            throw QError("Enter a link to a single public video on \(site.name).")
-        }
+    /// The same parser and format selectors used on Windows and Linux.
+    /// No network request is made. Only the canonical URL reaches yt-dlp.
+    func plan(for text: String, choice: String) async throws -> Plan {
         guard choices.isEmpty ? choice.isEmpty : choices.contains(choice) else {
             throw QError("Choose a supported quality.")
         }
+        let invalid = QError("Enter a link to a single public video on \(site.name).")
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty, input.utf8.count <= 8192 else { throw invalid }
+        let reply = try await Q.run("quant-mac-engine", ["--download-plan", id, choice], input: Data(input.utf8))
+        guard let plan = try JSONDecoder().decode(Plan?.self, from: Data(reply.utf8)) else { throw invalid }
+        return plan
+    }
+
+    func arguments(for plan: Plan, ffmpeg: URL, node: URL?, mode: FormatMode = .preferred) -> [String] {
         var arguments = [
             "--ignore-config", "--no-plugin-dirs", "--no-remote-components", "--no-cache-dir",
             "--no-cookies", "--no-cookies-from-browser", "--no-mark-watched",
@@ -218,23 +130,21 @@ struct OnlineTool {
             "--match-filters", "!is_live", "--no-overwrites", "--socket-timeout", "20",
             "--retries", "2", "--fragment-retries", "2", "--extractor-retries", "1",
             "--abort-on-unavailable-fragments", "--color", "never",
-            "--no-simulate", "--no-quiet", "--print", "before_dl:TRANSFER:%(duration)s", "--print", "after_move:TITLE:%(title)j",
+            "--no-simulate", "--no-quiet", "--print", "before_dl:TRANSFER:%(duration)s",
+            "--print", #"before_dl:FORMATS:{"ids":%(formats.:2.format_id)j,"selected":%(format_id)j}"#,
+            "--print", "after_move:TITLE:%(title)j",
             "--progress", "--newline", "--progress-delta", "0.5",
             "--progress-template", OnlineTransferProgress.template,
             "--progress-template", "postprocess:PROCESSING",
             "--ffmpeg-location", ffmpeg.path, "--no-js-runtimes", "-o", "media.%(ext)s"
         ]
         if let node { arguments += ["--js-runtimes", "node:\(node.path)"] }
-        if audio {
-            arguments += ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "\(choice)K"]
-        } else {
-            let filter = choice == "clean" ? "[format_note!*=?watermarked]" : ""
-            func video(_ limit: String) -> String { "bv*\(filter)\(limit)+ba/b\(filter)\(limit)" }
-            // Some clips have only one rendition. Enforce the requested cap locally in that case.
-            let selector = Int(choice) != nil ? video("[height<=\(choice)]") + "/" + video("") : video("")
-            arguments += ["-t", "mp4", "-f", selector]
+        switch mode {
+        case .preferred: arguments += plan.preferred
+        case .combined: arguments += plan.combined
+        case .checked: arguments += plan.checked
         }
-        return arguments + ["--", address]
+        return arguments + ["--", plan.url]
     }
 }
 
@@ -254,7 +164,7 @@ struct OnlineTransferProgress {
         if fields[0] == "finished" { percent = 100 }
         else if total.isFinite && total > 0 { percent = min(99, 100 * Double(amount) / total) }
         else { percent = nil }
-        var text = fields[5] == "none" ? "Downloading audio" : fields[6] == "none" ? "Downloading video" : "Downloading"
+        var text = fields[5] == "none" ? String(localized: "Downloading audio") : fields[6] == "none" ? String(localized: "Downloading video") : String(localized: "Downloading")
         if amount > 0 {
             text += " · " + ByteCountFormatter.string(fromByteCount: amount, countStyle: .file)
         }
@@ -265,53 +175,12 @@ struct OnlineTransferProgress {
     }
 }
 
-/// Own exactly the directory created for this transfer, even if its path is later replaced.
-final class OnlineStage: @unchecked Sendable {
-    let url: URL
-    private let device: dev_t
-    private let inode: ino_t
-    private let lock = NSLock()
-    private var discarded = false
-
-    init(in folder: URL) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        url = folder.resolvingSymlinksInPath().appendingPathComponent(".quant-download-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        var metadata = stat()
-        guard lstat(url.path, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFDIR else {
-            throw QError("Could not verify the temporary download folder.")
-        }
-        device = metadata.st_dev
-        inode = metadata.st_ino
-    }
-
-    var isOriginal: Bool {
-        var metadata = stat()
-        return lstat(url.path, &metadata) == 0 && metadata.st_mode & S_IFMT == S_IFDIR
-            && metadata.st_dev == device && metadata.st_ino == inode
-    }
-
-    func discard() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !discarded, isOriginal else { return }
-        do {
-            try FileManager.default.removeItem(at: url)
-            discarded = true
-        } catch {
-            // A shutdown cleanup and normal unwinding can overlap on a slow volume.
-            discarded = !isOriginal
-        }
-    }
-}
-
 /// Keep jobs alive here until cleanup finishes, even after SwiftUI releases their views.
 @MainActor
 enum OnlineJobs {
     private struct Entry {
         let task: Task<Void, Never>
-        var stage: OnlineStage?
+        var stage: QExportStage?
     }
     private static var jobs = [UUID: Entry]()
     private static var quitting = false
@@ -327,7 +196,7 @@ enum OnlineJobs {
         return task
     }
 
-    static func track(_ stage: OnlineStage, id: UUID) {
+    static func track(_ stage: QExportStage, id: UUID) {
         jobs[id]?.stage = stage
     }
 
@@ -352,31 +221,78 @@ enum OnlineJobs {
 
 struct OnlineDownload {
     let tool: OnlineTool
-    let link: String
     let choice: String
     let report: @MainActor @Sendable (String, Double?) -> Void
 
-    func save(_ jobID: UUID) async throws -> URL {
+    private struct Retry: Error {
+        let message: QError
+        let skip: String?
+    }
+
+    func save(_ jobID: UUID, plan: OnlineTool.Plan) async throws -> URL {
         try Task.checkCancellation()
         guard let downloader = Q.executable("yt-dlp"), let ffmpeg = Q.executable("ffmpeg"),
               Q.executable("ffprobe") != nil else {
             throw QError("This tool needs yt-dlp, FFmpeg and ffprobe. Check the tools in Settings.")
         }
         let node = Q.executable("node")
-        let args = try tool.arguments(for: link, choice: choice, ffmpeg: ffmpeg, node: node)
-        return try await receive(jobID, from: downloader, arguments: args, in: Q.outputDirectory)
+        let args = tool.arguments(for: plan, ffmpeg: ffmpeg, node: node)
+        // Audio has no useful combined-video first fallback. For video, try
+        // a single combined stream before checking individual formats.
+        let modes: [OnlineTool.FormatMode] = tool.audio ? [.checked] : [.combined, .checked]
+        let fallbacks = modes.map { tool.arguments(for: plan, ffmpeg: ffmpeg, node: node, mode: $0) }
+        return try await receive(jobID, from: downloader, arguments: args, in: Q.outputDirectory,
+                                 fallbacks: fallbacks)
     }
 
-    func receive(_ jobID: UUID, from downloader: URL, arguments args: [String], in folder: URL) async throws -> URL {
+    func receive(_ jobID: UUID, from downloader: URL, arguments args: [String], in folder: URL,
+                 fallbacks: [[String]] = []) async throws -> URL {
+        let attempts = [args] + fallbacks.prefix(2)
+        var exclusions = ""
+        for (index, arguments) in attempts.enumerated() {
+            try Task.checkCancellation()
+            var command = arguments
+            // The final selector handles both split and combined streams.
+            // Keep the Rust quality limits and skip known broken renditions.
+            if !exclusions.isEmpty, var checked = attempts.last,
+               let flag = checked.firstIndex(of: "-f"), flag + 1 < checked.count {
+                checked[flag + 1] = "(\(checked[flag + 1]))" + exclusions
+                command = checked
+            }
+            do {
+                return try await receiveOnce(jobID, from: downloader, arguments: command, in: folder)
+            } catch let failure as Retry {
+                guard index + 1 < attempts.count else { throw failure.message }
+                if let id = failure.skip { exclusions += "[format_id!=\(id)]" }
+                try Task.checkCancellation()
+                await report(String(localized: "Trying another available format…"), nil)
+            }
+        }
+        throw QError("Couldn’t download the video.")
+    }
+
+    private func receiveOnce(_ jobID: UUID, from downloader: URL, arguments args: [String], in folder: URL) async throws -> URL {
         try Task.checkCancellation()
         let fm = FileManager.default
-        let working = try OnlineStage(in: folder)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let working = try QExportStage(in: folder)
         defer { working.discard() }
         await OnlineJobs.track(working, id: jobID)
         try Task.checkCancellation()
-        let stage = working.url
+        // The system can recycle a replacement directory name after
+        // cleanup. Give every downloader attempt a fresh working path.
+        let stage = working.workspace.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try QOwnerAccess.makeDirectory(at: stage)
 
-        let transfer = try await fetch(downloader, args, in: stage)
+        let transfer: Transfer
+        do {
+            transfer = try await fetch(downloader, args, in: stage)
+        } catch let failure as Retry {
+            // A retry must never reuse partial files or accumulate failed stages.
+            working.discard()
+            guard !working.isOriginal else { throw QError("Could not remove the temporary download folder.") }
+            throw failure
+        }
         try Task.checkCancellation()
         await report("Checking the downloaded file…", nil)
         var file = stage.appendingPathComponent("media.\(tool.fileExtension)")
@@ -424,13 +340,13 @@ struct OnlineDownload {
         }
         try Task.checkCancellation()
         // Only a verified file leaves the private working folder. Q sanitizes the display title.
-        let output = try Q.uniqueOutput(transfer.title ?? tool.site.name, ext: tool.fileExtension)
+        let output = try Q.uniqueOutput(transfer.title ?? tool.site.name, ext: tool.fileExtension, in: folder)
         var info = stat()
         guard working.isOriginal, lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               info.st_nlink == 1 else { throw QError("The temporary media file changed unexpectedly.") }
+        try Q.markWebDownload(file)
         try Task.checkCancellation()
-        try fm.moveItem(at: file, to: output)
-        return output
+        return try working.publish(file, to: output)
     }
 
     private func prepareVideo(_ file: URL, probe: Probe) async throws -> URL {
@@ -509,6 +425,21 @@ struct OnlineDownload {
         var title: String?
         var expectedDuration: Double?
         var unknownLength = false
+        var selection: Selection?
+    }
+
+    private struct Selection: Decodable {
+        let ids: [String]
+        let selected: String
+
+        // Never interpolate a merged stream ("137+140") or a selector
+        // expression into -f. Unknown IDs keep the usual recovery order.
+        var simpleID: String? {
+            guard ids.count == 2, (1...64).contains(selected.utf8.count),
+                  selected.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+            else { return nil }
+            return selected
+        }
     }
 
     // FileHandle.bytes can serialize blocking reads across unrelated pipes.
@@ -551,7 +482,7 @@ struct OnlineDownload {
         process.standardError = pipe
         process.environment = [
             "PATH": ([executable.deletingLastPathComponent().path] + Q.folders).joined(separator: ":"),
-            "HOME": stage.path, "LANG": "en_US.UTF-8", "TMPDIR": FileManager.default.temporaryDirectory.path
+            "HOME": stage.path, "LANG": "en_US.UTF-8", "TMPDIR": stage.path + "/"
         ]
         try Task.checkCancellation()
         // Register before launch so a fast exit cannot be missed while the final
@@ -566,28 +497,19 @@ struct OnlineDownload {
             finished.leave()
             throw error
         }
-        // Keep the original process group while the leader is alive. A launcher may
-        // exit on TERM before its FFmpeg/Node child has closed our progress pipe.
-        let pid = process.processIdentifier
-        let ownsGroup = pid > 1 && getpgid(pid) == pid
+        let child = QLaunchedProcess(process)
         @Sendable func stop() {
-            guard pid > 1 else { return }
-            @Sendable func signal(_ value: Int32) {
-                // Never address a new process which has reused the leader's PID.
-                let orphanedGroup = ownsGroup && getpgid(pid) == -1 && errno == ESRCH
-                guard process.isRunning || orphanedGroup else { return }
-                _ = Darwin.kill(ownsGroup ? -pid : pid, value)
-            }
             finished.enter()
-            signal(SIGTERM)
+            child.signal(SIGTERM)
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) {
-                signal(SIGKILL)
+                child.signal(SIGKILL)
                 finished.leave()
             }
         }
         return try await withTaskCancellationHandler {
             var transfer = Transfer()
             var diagnostic = ""
+            var terminalDiagnostic: String?
             var readError: Error?
             do {
                 for try await line in Self.lines(pipe.fileHandleForReading) {
@@ -595,17 +517,20 @@ struct OnlineDownload {
                     if let progress = OnlineTransferProgress(line) {
                         if progress.percent == nil { transfer.unknownLength = true }
                         await report(progress.label, progress.percent)
+                    } else if line.hasPrefix("FORMATS:") {
+                        transfer.selection = try? JSONDecoder().decode(Selection.self, from: Data(line.dropFirst(8).utf8))
                     } else if line.hasPrefix("TRANSFER:") {
                         transfer.expectedDuration = Double(line.dropFirst("TRANSFER:".count))
-                        await report("Connecting to the media server…", nil)
+                        await report(String(localized: "Connecting to the media server…"), nil)
                     } else if line == "PROCESSING" {
-                        await report("Preparing \(tool.fileExtension.uppercased())…", nil)
+                        await report(String(localized: "Preparing \(tool.fileExtension.uppercased())…"), nil)
                     } else if line.hasPrefix("TITLE:") {
                         transfer.title = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(6).utf8))
                     } else if (line.hasPrefix("WARNING:") || line.hasPrefix("[download]")) && line.contains("Retrying") {
-                        await report("Connection interrupted. Retrying…", nil)
+                        await report(String(localized: "Connection interrupted. Retrying…"), nil)
                     } else if line.hasPrefix("ERROR") || line.contains("error:") {
                         diagnostic = String(line.prefix(2000)).lowercased()
+                        if terminalDiagnostic == nil && Self.isTerminal(diagnostic) { terminalDiagnostic = diagnostic }
                     }
                 }
             } catch {
@@ -617,11 +542,35 @@ struct OnlineDownload {
             }
             try Task.checkCancellation()
             if let readError { throw readError }
-            guard process.terminationStatus == 0 else { throw message(for: diagnostic) }
+            guard process.terminationStatus == 0 else {
+                let detail = terminalDiagnostic ?? diagnostic
+                let error = message(for: detail)
+                guard process.terminationReason == .exit, terminalDiagnostic == nil else { throw error }
+                if detail.contains("fragment") && (detail.contains("not found") || detail.contains("unavailable")) {
+                    // The segment retries are exhausted. Don't repeat a lone playlist.
+                    if let selection = transfer.selection, selection.ids == [selection.selected] { throw error }
+                    throw Retry(message: error, skip: transfer.selection?.simpleID)
+                }
+                if detail.contains("unable to download video data")
+                    && (detail.contains("http error 404") || detail.contains("http error 410")) {
+                    throw Retry(message: error, skip: nil)
+                }
+                throw error
+            }
             return transfer
         } onCancel: {
             stop()
         }
+    }
+
+    // Retry only failed media renditions. Access restrictions, rate limits,
+    // invalid choices and local failures must never trigger another request.
+    private static func isTerminal(_ detail: String) -> Bool {
+        ["sign in", "login", "log in", "private video", "cookies", "drm", "http error 401",
+         "http error 403", "429", "too many requests", "no space", "permission denied",
+         "access is denied", "access denied", "copyright", "removed", "unsupported url",
+         "unavailable in your country", "not available in your country", "video unavailable",
+         "requested format", "no such option", "unrecognized option"].contains(where: detail.contains)
     }
 
     // Extractor diagnostics can contain signed media URLs or instructions to import cookies.
@@ -647,160 +596,5 @@ struct OnlineDownload {
             return QError("This version of yt-dlp is incompatible. Check the tools in Settings.")
         }
         return QError("Couldn’t download the video. Check that it plays publicly on \(tool.site.name) and try again.")
-    }
-}
-
-struct DownloadPanel: View {
-    let id: String
-    @State private var address = ""
-    @State private var choice: String
-    @State private var task: Task<Void, Never>?
-    @State private var status = ""
-    @State private var percent: Double?
-    @State private var result: URL?
-    @State private var issue: String?
-
-    init(id: String) {
-        self.id = id
-        _choice = State(initialValue: OnlineTool(id)?.defaultChoice ?? "")
-    }
-
-    @MainActor static func prepareForQuit() async {
-        await OnlineJobs.prepareForQuit()
-    }
-
-    var body: some View {
-        if let tool = OnlineTool(id) {
-            controls(tool)
-                .onChange(of: address) { reset() }
-                .onChange(of: choice) { reset() }
-                .onDisappear { task?.cancel() }
-        } else {
-            Text("This download tool is unavailable.").foregroundStyle(.secondary)
-        }
-    }
-
-    private func controls(_ tool: OnlineTool) -> some View {
-        let valid = tool.canonicalURL(address) != nil
-        let running = task != nil
-        return VStack(alignment: .leading, spacing: 16) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        TextField(tool.site.placeholder, text: $address)
-                            .textFieldStyle(.roundedBorder)
-                            .autocorrectionDisabled()
-                            .accessibilityLabel("Public video link for \(tool.site.name)")
-                        PasteButton(payloadType: String.self) { payloads in
-                            if let text = payloads.first {
-                                address = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
-                        }
-                    }
-                    .controlSize(.large)
-                    if !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !valid {
-                        Label("Enter a link to a single public video on \(tool.site.name).",
-                              systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange).font(.callout)
-                    }
-                    Text(tool.site.hint).font(.callout).foregroundStyle(.secondary)
-                }.padding(6)
-            } label: {
-                Label("Public video link", systemImage: "link")
-            }
-            .disabled(running)
-
-            if tool.choices.isEmpty {
-                LabeledContent("Video quality", value: "Best available")
-            } else {
-                let title = tool.audio ? "Maximum MP3 bitrate" : tool.site == .tiktok ? "Video version" : "Maximum resolution"
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(title).font(.headline)
-                    Picker(title, selection: $choice) {
-                        ForEach(tool.choices, id: \.self) { value in Text(tool.label(value)).tag(value) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .disabled(running)
-                    if tool.audio {
-                        Text("Existing MP3 audio at or below this bitrate is kept without re-encoding.")
-                            .foregroundStyle(.secondary).font(.callout)
-                    } else if tool.site == .tiktok {
-                        Text("“No watermark” skips sources flagged as watermarked. Embedded logos remain.")
-                            .foregroundStyle(.secondary).font(.callout)
-                    }
-                }
-            }
-
-            Text("Only save material you own or have permission to download. No sign-in or browser cookies are used.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 12) {
-                Button {
-                    start(tool)
-                } label: {
-                    Label("Download \(tool.fileExtension.uppercased())", systemImage: "arrow.down.circle")
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(!valid || running)
-
-                if running {
-                    Button("Cancel", role: .cancel) {
-                        task?.cancel()
-                        status = "Cancelling…"
-                        percent = nil
-                    }
-                    .disabled(task?.isCancelled == true)
-                }
-            }
-
-            if running {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(status)
-                        Spacer()
-                        if let percent { Text("\(Int(percent.rounded()))%").monospacedDigit() }
-                    }
-                    ProgressView(value: percent, total: 100).progressViewStyle(.linear)
-                        .accessibilityLabel(status)
-                }
-            } else if let result {
-                ResultFile(url: result)
-            } else if let issue {
-                Label(issue, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red).textSelection(.enabled)
-            } else if !status.isEmpty {
-                Text(status).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func reset() {
-        guard task == nil else { return }
-        result = nil
-        issue = nil
-        status = ""
-        percent = nil
-    }
-
-    private func start(_ tool: OnlineTool) {
-        guard task == nil, let link = tool.canonicalURL(address) else { return }
-        reset()
-        status = "Looking up the video…"
-        let download = OnlineDownload(tool: tool, link: link, choice: choice) { message, value in
-            guard !Task.isCancelled else { return }
-            status = message
-            percent = value
-        }
-        task = OnlineJobs.start { jobID in
-            defer { task = nil }
-            do {
-                result = try await download.save(jobID)
-            } catch {
-                if Task.isCancelled { status = "Download cancelled." }
-                else { issue = error.localizedDescription }
-            }
-        }
     }
 }

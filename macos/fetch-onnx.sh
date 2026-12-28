@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stage the local Voice Split dependencies for Apple Silicon.
 # Usage: macos/fetch-onnx.sh [--verify] STAGING_DIRECTORY
-# --verify is offline. Set QUANT_ARCHIVES to an absolute directory to reuse
+# --verify is offline. Set QUANT_ARCHIVES to an absolute directory to use only
 # previously downloaded archives. Add Spleeter-LICENSE.txt and
 # sherpa-onnx-LICENSE.txt there for a fully offline restore.
 set -eu
@@ -34,7 +34,9 @@ HASHES
 )
 
 download_onnx() {
-    if [ -n "${QUANT_ARCHIVES:-}" ] && [ -f "$QUANT_ARCHIVES/${2##*/}" ]; then
+    # An explicit archive directory selects offline staging. A missing file
+    # must fail here so staging never silently contacts a remote host.
+    if [ -n "${QUANT_ARCHIVES:-}" ]; then
         cp "$QUANT_ARCHIVES/${2##*/}" "$2"
         return
     fi

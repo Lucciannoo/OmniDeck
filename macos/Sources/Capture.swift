@@ -1,8 +1,7 @@
-import SwiftUI
-import ScreenCaptureKit
 import AVFoundation
-import VideoToolbox
 import Carbon.HIToolbox
+import ScreenCaptureKit
+import VideoToolbox
 
 enum CaptureAudio: String, CaseIterable {
     case none = "None"
@@ -14,16 +13,43 @@ enum CaptureAudio: String, CaseIterable {
     var usesMicrophone: Bool { self == .microphone || self == .both }
 }
 
+// Physical key positions, shared by replay and recording. No registration when disabled.
+enum CaptureSaveKey: String, CaseIterable {
+    case s = "S", r = "R", c = "C", off
+
+    var code: UInt32? {
+        switch self {
+        case .s: UInt32(kVK_ANSI_S)
+        case .r: UInt32(kVK_ANSI_R)
+        case .c: UInt32(kVK_ANSI_C)
+        case .off: nil
+        }
+    }
+
+    var chord: String? { code == nil ? nil : "⌃⌥⌘" + rawValue }
+}
+
 struct CaptureSettings {
+    static let longHistory = 120
+    static let replayHistories = [5, 10, 15, 30, 45, 60, longHistory]
     var window = false
     var cursor = true
     var maxEdge = 1920
     var fps = 30
-    var audio = CaptureAudio.system
+    // Screen-only capture should not include system audio without an explicit choice.
+    var audio = CaptureAudio.none
     var history = 30
     var limitMinutes = 0
+    var saveKey = CaptureSaveKey.s
 
-    func authorizeAudio(requestMicrophone: () async -> Bool) async throws {
+    // Keep two minutes within the same media budget on typical sources.
+    // The byte ceiling always wins, including for high-rate audio.
+    static let longEdge = 1280
+    static let longPixels = 1280 * 720
+    var longReplay: Bool { history == Self.longHistory }
+    var replayFrameRate: Int { longReplay ? min(fps, 30) : fps }
+
+    @MainActor func authorizeAudio(requestMicrophone: @MainActor () async -> Bool) async throws {
         try Task.checkCancellation()
         guard audio.usesMicrophone else { return }
         let allowed = await requestMicrophone()
@@ -36,11 +62,11 @@ struct CaptureSettings {
     static func message(for error: Error) -> String {
         switch (error as? SCStreamError)?.code {
         case .userDeclined:
-            return "Screen sharing was denied. Select a source again or check screen recording access in System Settings → Privacy & Security."
+            return String(localized: "Screen sharing was denied. Select a source again or check screen recording access in System Settings → Privacy & Security.")
         case .failedToStartMicrophoneCapture:
-            return "The microphone is unavailable. Check the input device and microphone access, or choose another audio source."
+            return String(localized: "The microphone is unavailable. Check the input device and microphone access, or choose another audio source.")
         case .failedToStartAudioCapture:
-            return "System audio is unavailable. Check recording access or choose another audio source."
+            return String(localized: "System audio is unavailable. Check recording access or choose another audio source.")
         default:
             return error.localizedDescription
         }
@@ -51,19 +77,13 @@ struct CaptureSettings {
     }
 
     func configuration(size: CGSize, density: CGFloat, replay: Bool) throws -> SCStreamConfiguration {
-        guard size.width.isFinite, size.height.isFinite, min(size.width, size.height) > 0,
-              density.isFinite, density > 0 else {
-            throw QError("This source has no visible area. Choose a different window or display.")
-        }
-        let scale = min(density, CGFloat(maxEdge) / max(size.width, size.height))
         let config = SCStreamConfiguration()
-        config.width = Int(size.width * scale) & ~1
-        config.height = Int(size.height * scale) & ~1
-        guard min(config.width, config.height) >= 16 else {
-            throw QError("This window is too small to record. Enlarge it and try again.")
-        }
+        let limited = replay && longReplay
+        (config.width, config.height) = try QShareSource.dimensions(
+            for: size, density: density, maxEdge: limited ? min(maxEdge, Self.longEdge) : maxEdge,
+            maxPixels: limited ? Self.longPixels : nil)
         config.streamName = replay ? "QUANT Clipping" : "QUANT Recording"
-        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(replay ? replayFrameRate : fps))
         config.showsCursor = cursor
         config.ignoreShadowsSingleWindow = true
         config.scalesToFit = true
@@ -79,6 +99,41 @@ struct CaptureSettings {
     }
 }
 
+// Keep the interruption observers alive only for an explicitly started
+// capture. A token also invalidates work suspended in a permission request or
+// encoder setup before that work can start a stream.
+@MainActor final class CaptureLifetime {
+    private let notifications: NotificationCenter
+    private var observers: QSession.Observers?
+    private var current: UUID?
+
+    init(notifications: NotificationCenter) {
+        self.notifications = notifications
+    }
+
+    func begin(onInterrupt: @escaping @MainActor @Sendable () -> Void) -> UUID {
+        end()
+        let token = UUID()
+        current = token
+        observers = QSession.Observers(notifications) { [weak self] in
+            guard let self, self.current == token else { return }
+            self.end()
+            onInterrupt()
+        }
+        return token
+    }
+
+    func check(_ token: UUID) throws {
+        try Task.checkCancellation()
+        guard current == token else { throw CancellationError() }
+    }
+
+    func end() {
+        current = nil
+        observers = nil
+    }
+}
+
 // ScreenCaptureKit may announce stream stop before it closes the output. Keep
 // the incomplete file out of the library, and publish only a finished movie.
 @MainActor final class CaptureRecording {
@@ -86,9 +141,8 @@ struct CaptureSettings {
         case success, failed(Error), timeout
     }
 
-    let configuration: SCRecordingOutputConfiguration
     private let destination: URL
-    private let staging: URL
+    private let stage: CaptureRecordingStage
     private var outcome: Completion?
     private var waiter: CheckedContinuation<Void, Never>?
     private var finalizing = false
@@ -97,15 +151,27 @@ struct CaptureSettings {
     private var startTime: CMTime?
     private var elapsed: CMTime?
 
-    init(destination: URL) {
+    // A selected destination may be a slow or sleeping external disk.
+    nonisolated static func prepare(in folder: URL) async throws -> CaptureRecording {
+        try Task.checkCancellation()
+        let url = try Q.uniqueOutput("Recording", ext: "mp4", in: folder)
+        let recording = try CaptureRecording(destination: url)
+        try Task.checkCancellation()
+        return recording
+    }
+
+    nonisolated init(destination: URL) throws {
         self.destination = destination
-        staging = destination.deletingLastPathComponent()
-            .appendingPathComponent(".recording-\(UUID().uuidString).mp4")
-        configuration = SCRecordingOutputConfiguration()
-        configuration.outputURL = staging
+        stage = try CaptureRecordingStage(output: destination.deletingLastPathComponent())
+    }
+
+    private(set) lazy var configuration: SCRecordingOutputConfiguration = {
+        let configuration = SCRecordingOutputConfiguration()
+        configuration.outputURL = stage.recording
         configuration.outputFileType = .mp4
         configuration.videoCodecType = .h264
-    }
+        return configuration
+    }()
 
     func markStarted(at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
         guard startTime == nil, time.isNumeric else { return }
@@ -131,10 +197,6 @@ struct CaptureSettings {
     func finalize(started: Bool, timeout: Duration = .seconds(10)) async throws -> URL? {
         guard !finalizing else { throw QError("This recording is already being finalized.") }
         finalizing = true
-        var cleanup = true
-        defer {
-            if cleanup { try? FileManager.default.removeItem(at: staging) }
-        }
         if started && !finished {
             let timer = Task { [weak self] in
                 do { try await Task.sleep(for: timeout) } catch { return }
@@ -143,560 +205,79 @@ struct CaptureSettings {
             await withCheckedContinuation { waiter = $0 }
             timer.cancel()
         }
-        guard let outcome else { return nil }
+        let result = try await publish(outcome: outcome, elapsed: elapsed)
+        warning = result.warning
+        return result.file
+    }
+
+    private nonisolated static func needsTail(_ track: AVAssetTrack, until end: CMTime) async throws -> Bool {
+        guard let last = track.makeSampleCursorAtLastSampleInDecodeOrder(),
+              let edit = try await track.load(.segments).last(where: { !$0.isEmpty })?.timeMapping,
+              edit.source.duration == edit.target.duration else { throw QError("Could not verify the video timing.") }
+        let offset = edit.source.start - edit.target.start
+        // A cursor reports decode duration. On reordered VFR tracks that can
+        // extend past the edit, which still caps the visible presentation.
+        func endsEarly(_ sample: AVSampleCursor) -> Bool {
+            let displayed = sample.presentationTimeStamp - offset + sample.currentSampleDuration
+            return (end - min(displayed, edit.target.end)).seconds > 0.075
+        }
+        // Never delay an earlier B-picture over a later reference picture.
+        // Such a track needs its original presentation order and edit list.
+        if last.stepInPresentationOrder(byCount: 1) != 0 {
+            let tail = track.makeSampleCursor(presentationTimeStamp: edit.source.end) ?? last
+            if endsEarly(tail) { throw QError("The encoder reordered the final pictures.") }
+            return false
+        }
+        return endsEarly(last)
+    }
+
+    private nonisolated func publish(outcome: Completion?, elapsed: CMTime?) async throws
+        -> (file: URL?, warning: String?) {
+        var warning: String?
+        let original = try stage.recordingIdentity()
+        guard let outcome else { return (nil, nil) }
         if case .failed(let error) = outcome { throw error }
+        guard original != nil else { throw QError("The recorder did not create a movie.") }
+        let staging = stage.recording
         let asset = AVURLAsset(url: staging)
         guard let duration = try? await asset.load(.duration), duration.isNumeric, duration.seconds > 0,
               let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else {
             if case .timeout = outcome { throw QError("The recorder did not confirm a finished movie.") }
             throw QError("The recorder returned a file without a playable video track.")
         }
-        // A static screen may have no sample at the end of the session. Some
-        // players ignore ScreenCaptureKit's longer track edit and stop early.
-        // Copy compressed packets unchanged, extending only the last picture.
+        // A still screen can leave the movie edit longer than the actual
+        // samples. Check in movie time, including the decoder's initial offset.
         let target = max(duration, elapsed ?? .zero)
-        let extended = staging.deletingLastPathComponent().appendingPathComponent(".tail-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: extended) }
+        let extended = stage.tail
         var source = staging
-        if let track = tracks.first, let cursor = track.makeSampleCursor(presentationTimeStamp: duration),
-           (target - cursor.presentationTimeStamp - cursor.currentSampleDuration).seconds > 0.075 {
+        // On timeout the writer may still be updating the original file.
+        if case .success = outcome, let track = tracks.first {
             do {
-                let writer = try await CaptureMovieWriter(url: extended, recording: asset, end: target)
-                try await writer.finish(start: .zero, end: target)
-                source = extended
+                if try await Self.needsTail(track, until: target) {
+                    try stage.checkTailAvailable()
+                    let writer = try await CaptureMovieWriter(url: extended, recording: asset, end: target)
+                    try await writer.finish(start: .zero, end: target)
+                    source = extended
+                }
             } catch {
-                warning = "The original recording was saved. Some players may shorten the last still frame. \(error.localizedDescription)"
+                warning = String(localized: "The original recording was saved. Some players may shorten the last still frame. \(error.localizedDescription)")
             }
         }
-        let file: URL
+        var file: URL
         if case .timeout = outcome {
             file = destination.deletingLastPathComponent().appendingPathComponent("Recovered recording-\(UUID().uuidString).mp4")
-            warning = "macOS did not confirm completion. Check the recovered recording for missing footage."
-        } else if FileManager.default.fileExists(atPath: destination.path) {
-            file = destination.deletingLastPathComponent().appendingPathComponent("Recording-\(UUID().uuidString).mp4")
+            warning = String(localized: "macOS did not confirm completion. Check the recovered recording for missing footage.")
         } else {
             file = destination
         }
-        do {
-            try FileManager.default.moveItem(at: source, to: file)
-            return file
-        } catch {
-            // This may be the only copy of a completed recording.
-            cleanup = false
-            throw QError("The finished recording could not be moved. Recover it at \(staging.path). \(error.localizedDescription)")
-        }
-    }
-}
-
-// Register only our own shortcut while the stream is active. No keyboard monitor
-// or Accessibility permission is needed.
-private final class CaptureShortcut {
-    private var registration: EventHotKeyRef?
-    private var handler: EventHandlerRef?
-    private let action: () -> Void
-    private static let keyID = EventHotKeyID(signature: 0x51434c50, id: 1)
-
-    init?(_ action: @escaping () -> Void) {
-        self.action = action
-        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let target = GetApplicationEventTarget()
-        let status = InstallEventHandler(target, { _, event, context in
-            var id = EventHotKeyID()
-            guard let event, let context,
-                  GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
-                  id.signature == CaptureShortcut.keyID.signature, id.id == CaptureShortcut.keyID.id else {
-                return OSStatus(eventNotHandledErr)
+        for _ in 0..<3 {
+            if try stage.publish(source, to: file) {
+                if source == extended { stage.removeOriginal(ifUnchanged: original) }
+                return (file, warning)
             }
-            let shortcut = Unmanaged<CaptureShortcut>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async { [weak shortcut] in shortcut?.action() }
-            return noErr
-        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        guard status == noErr,
-              RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey | cmdKey),
-                                  Self.keyID, target, 0, &registration) == noErr else { return nil }
-    }
-
-    deinit {
-        if let registration { UnregisterEventHotKey(registration) }
-        if let handler { RemoveEventHandler(handler) }
-    }
-}
-
-struct CapturePanel: View {
-    let id: String
-    @StateObject private var capture = CaptureController()
-    @State private var options = CaptureSettings()
-
-    private var replay: Bool { id == "clipping" }
-
-    @MainActor static func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        CaptureController.requestTermination(sender)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 20) {
-                        Picker("Source", selection: $options.window) {
-                            Text("Display").tag(false)
-                            Text("Window").tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 340, alignment: .leading)
-                        Spacer()
-                        Toggle("Show pointer", isOn: $options.cursor)
-                    }
-                    Divider()
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
-                        GridRow {
-                            Text("Max edge")
-                            Picker("Maximum long edge", selection: $options.maxEdge) {
-                                ForEach(replay ? [1280, 1920, 2560] : [1280, 1920, 2560, 3840], id: \.self) {
-                                    Text("\($0) px").tag($0)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            Text("Frame rate")
-                            Picker("Frame rate", selection: $options.fps) {
-                                ForEach([24, 30, 60], id: \.self) { Text("Up to \($0) fps").tag($0) }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        GridRow {
-                            Text("Audio")
-                            Picker("Audio", selection: $options.audio) {
-                                ForEach(CaptureAudio.allCases, id: \.self) {
-                                    Text($0.rawValue).tag($0)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            if replay {
-                                Text("History")
-                                Picker("History", selection: $options.history) {
-                                    ForEach([5, 10, 15, 30, 45, 60], id: \.self) { Text("\($0) seconds").tag($0) }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            } else {
-                                Text("Stop after")
-                                Picker("Stop after", selection: $options.limitMinutes) {
-                                    Text("Manual stop").tag(0)
-                                    ForEach([1, 5, 15, 30, 60, 120], id: \.self) { Text("\($0) min").tag($0) }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-                    .labelsHidden()
-                }
-                .padding(8)
-            }
-            .disabled(capture.phase != .idle || capture.saving)
-
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
-                        if capture.phase == .running {
-                            Image(systemName: replay ? "clock.arrow.circlepath" : "record.circle.fill")
-                                .foregroundStyle(replay ? Color.accentColor : .red)
-                            if replay {
-                                Text("Buffering  \(capture.buffered) of \(options.history) s").monospacedDigit()
-                            } else {
-                                Text("Recording")
-                                Text(capture.started, style: .timer).monospacedDigit()
-                            }
-                        } else {
-                            if capture.phase != .idle || capture.saving {
-                                ProgressView().controlSize(.small)
-                            }
-                            Text(capture.saving ? "Saving clip…" : capture.phase.rawValue)
-                        }
-                        Spacer()
-                        buttons
-                    }
-                    .font(.headline)
-                    if replay && capture.phase == .running {
-                        ProgressView(value: Double(capture.buffered), total: Double(options.history))
-                            .accessibilityLabel("Replay buffer")
-                    }
-                    if capture.phase == .running {
-                        if capture.shortcutAvailable {
-                            Label(replay ? "Press ⌃⌥⌘S in any app to save a clip." : "Press ⌃⌥⌘S in any app to stop and save.",
-                                  systemImage: "keyboard")
-                        } else {
-                            Text("The global shortcut is unavailable. Use the controls here.")
-                        }
-                        Text(replay
-                             ? "Leaving this tool stops capture and clears unsaved history."
-                             : "Leaving this tool stops and saves the recording.")
-                            .foregroundStyle(.secondary)
-                    } else if capture.phase == .idle {
-                        Text(replay
-                             ? "Choose a source in the macOS picker. Save a clip at any time. Buffering continues until you stop."
-                             : "Choose a source in the macOS picker. Recording begins after you select it and grant any requested access.")
-                            .foregroundStyle(.secondary)
-                    }
-                    if replay {
-                        Text("Clips start on a keyframe. A full clip can be up to one second shorter than the selected history.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Image(systemName: "folder")
-                        Text(Q.outputDirectory.path)
-                            .truncationMode(.middle).lineLimit(1)
-                        Spacer()
-                        Text("MP4 · H.264")
-                    }
-                    .foregroundStyle(.secondary).font(.callout)
-                }
-                .padding(8)
-            }
-            if let message = capture.message {
-                Label {
-                    Text(message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                }
-            }
-            if let url = capture.saved { ResultFile(url: url) }
+            file = destination.deletingLastPathComponent().appendingPathComponent("Recording-\(UUID().uuidString).mp4")
         }
-        .onChange(of: id) { _, _ in capture.stop() }
-        .onDisappear { capture.stop() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            capture.stop()
-        }
-    }
-
-    @ViewBuilder private var buttons: some View {
-        switch capture.phase {
-        case .idle:
-            Button {
-                capture.select(options, replay: replay)
-            } label: {
-                Label(replay ? "Start buffering" : "Start recording",
-                      systemImage: replay ? "clock.arrow.circlepath" : "record.circle")
-            }
-            .buttonStyle(.borderedProminent).disabled(capture.saving)
-        case .picking, .starting:
-            Button("Cancel") { capture.stop() }
-        case .running:
-            if replay {
-                Button("Stop") { capture.stop() }
-                Button(capture.saving ? "Saving…" : "Save clip") { capture.saveClip() }
-                    .buttonStyle(.borderedProminent).disabled(capture.saving || capture.buffered == 0)
-            } else {
-                Button("Stop and save") { capture.stop() }.buttonStyle(.borderedProminent)
-            }
-        case .stopping:
-            EmptyView()
-        }
-    }
-}
-
-@MainActor
-private final class CaptureController: NSObject, ObservableObject, SCContentSharingPickerObserver,
-                                       SCStreamDelegate, SCRecordingOutputDelegate {
-    enum Phase: String {
-        case idle = "Ready"
-        case picking = "Choose a source in macOS"
-        case starting = "Starting capture…"
-        case running = "Capturing"
-        case stopping = "Finishing capture…"
-    }
-
-    @Published private(set) var phase: Phase = .idle
-    @Published private(set) var started = Date()
-    @Published private(set) var buffered = 0
-    @Published private(set) var saving = false
-    @Published private(set) var message: String?
-    @Published private(set) var saved: URL?
-    var shortcutAvailable: Bool { shortcut != nil }
-
-    private var settings = CaptureSettings()
-    private var replay = false
-    private var generation = UUID()
-    private var startup: Task<Void, Never>?
-    private var limit: Task<Void, Never>?
-    private var shortcut: CaptureShortcut?
-    private var indicator: NSStatusItem?
-    private var stream: SCStream?
-    private var startRequested = false
-    private var streamRunning = false
-    private var recording: SCRecordingOutput?
-    private var movie: CaptureRecording?
-    private var buffer: CaptureReplay?
-    private var stoppedExternally = false
-
-    // The picker and global key are app-wide. Retain the active operation
-    // through panel changes and defer a normal quit until the file is closed.
-    private static var active: CaptureController?
-    private static var pendingQuit: NSApplication?
-
-    static func requestTermination(_ app: NSApplication) -> NSApplication.TerminateReply {
-        guard let active else { return .terminateNow }
-        guard pendingQuit == nil else { return .terminateLater }
-        pendingQuit = app
-        active.stop()
-        return .terminateLater
-    }
-
-    private func releaseIfFinished() {
-        guard phase == .idle, !saving, Self.active === self else { return }
-        Self.active = nil
-        if let app = Self.pendingQuit {
-            Self.pendingQuit = nil
-            app.reply(toApplicationShouldTerminate: true)
-        }
-    }
-
-    // Keep a visible Stop control outside the panel from the moment the stream
-    // starts until shutdown finishes, including while its window is closing.
-    private func markCapture() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        indicator = item
-        let label = replay ? "Stop QUANT replay buffering" : "Stop and save the QUANT recording"
-        item.button?.image = NSImage(systemSymbolName: replay ? "clock.arrow.circlepath" : "record.circle.fill",
-                                     accessibilityDescription: label)
-        item.button?.imagePosition = .imageLeading
-        item.button?.title = replay ? " Clips" : " REC"
-        item.button?.toolTip = label
-        item.button?.setAccessibilityLabel(label)
-        item.button?.target = self
-        item.button?.action = #selector(stopFromMenu)
-    }
-
-    @objc private func stopFromMenu() { stop() }
-    @objc private func hostWillClose(_ notification: Notification) { stop() }
-
-    func select(_ settings: CaptureSettings, replay: Bool) {
-        guard phase == .idle, !saving else { return }
-        guard Self.active == nil else {
-            message = "Another screen capture is still active or saving. Try again when it finishes."
-            return
-        }
-        Self.active = self
-        if let host = NSApp.mainWindow ?? NSApp.keyWindow {
-            NotificationCenter.default.addObserver(self, selector: #selector(hostWillClose(_:)),
-                                                   name: NSWindow.willCloseNotification, object: host)
-        }
-        self.settings = settings
-        self.replay = replay
-        generation = UUID()
-        message = nil
-        saved = nil
-        phase = .picking
-        var configuration = SCContentSharingPickerConfiguration()
-        configuration.allowedPickerModes = settings.window ? [.singleWindow] : [.singleDisplay]
-        configuration.allowsChangingSelectedContent = false
-        let picker = SCContentSharingPicker.shared
-        picker.defaultConfiguration = configuration
-        picker.add(self)
-        picker.isActive = true
-        picker.present(using: settings.window ? .window : .display)
-    }
-
-    nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
-        Task { @MainActor in
-            if self.phase == .picking { self.stop() }
-        }
-    }
-
-    nonisolated func contentSharingPickerStartDidFailWithError(_ error: Error) {
-        Task { @MainActor in
-            guard self.phase == .picking else { return }
-            self.message = CaptureSettings.message(for: error)
-            self.stop()
-        }
-    }
-
-    nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter,
-                                         for stream: SCStream?) {
-        Task { @MainActor in
-            guard self.phase == .picking else { return }
-            self.phase = .starting
-            self.startup = Task { await self.start(filter) }
-        }
-    }
-
-    private func start(_ filter: SCContentFilter) async {
-        do {
-            try await settings.authorizeAudio { await AVCaptureDevice.requestAccess(for: .audio) }
-            try Task.checkCancellation()
-            let config = try settings.configuration(for: filter, replay: replay)
-            let stream = SCStream(filter: filter, configuration: config, delegate: self)
-            self.stream = stream
-            if replay {
-                let current = generation
-                let options = self.settings
-                let width = config.width, height = config.height
-                let progress: (Int) -> Void = { [weak self] seconds in
-                    Task { @MainActor in
-                        guard let self, self.generation == current, self.phase == .running else { return }
-                        self.buffered = seconds
-                    }
-                }
-                let failed: (String) -> Void = { [weak self] reason in
-                    Task { @MainActor in
-                        guard let self, self.generation == current, self.phase != .idle else { return }
-                        self.message = reason
-                        self.stop()
-                    }
-                }
-                let buffer = try await Task.detached(priority: .userInitiated) {
-                    try CaptureReplay(width: width, height: height, settings: options, progress: progress, failed: failed)
-                }.value
-                self.buffer = buffer
-                try Task.checkCancellation()
-                try stream.addStreamOutput(buffer, type: .screen, sampleHandlerQueue: buffer.queue)
-                if settings.audio.usesSystem {
-                    try stream.addStreamOutput(buffer, type: .audio, sampleHandlerQueue: buffer.queue)
-                }
-                if settings.audio.usesMicrophone {
-                    try stream.addStreamOutput(buffer, type: .microphone, sampleHandlerQueue: buffer.queue)
-                }
-            } else {
-                let destination = try Q.uniqueOutput("Recording", ext: "mp4")
-                let file = CaptureRecording(destination: destination)
-                movie = file
-                let output = SCRecordingOutput(configuration: file.configuration, delegate: self)
-                recording = output
-                try stream.addRecordingOutput(output)
-            }
-            try Task.checkCancellation()
-            markCapture()
-            startRequested = true
-            try await stream.startCapture()
-            streamRunning = true
-            movie?.markStarted()
-            try Task.checkCancellation()
-            started = Date()
-            shortcut = CaptureShortcut { [weak self] in
-                guard let self, self.phase == .running else { return }
-                if self.replay { self.saveClip() } else { self.stop() }
-            }
-            phase = .running
-            if !replay, settings.limitMinutes > 0 {
-                let minutes = settings.limitMinutes
-                limit = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(minutes * 60))
-                    if !Task.isCancelled { self?.stop() }
-                }
-            }
-        } catch {
-            if !Task.isCancelled { message = CaptureSettings.message(for: error) }
-            stop()
-        }
-    }
-
-    func saveClip() {
-        guard phase == .running, let buffer, !saving, buffered > 0 else { return }
-        saving = true
-        message = nil
-        Task {
-            defer {
-                saving = false
-                releaseIfFinished()
-            }
-            do {
-                let snapshot = try await buffer.snapshot()
-                let url = try Q.uniqueOutput("Clip", ext: "mp4")
-                try await snapshot.write(to: url)
-                saved = url
-                if settings.audio.usesSystem && snapshot.audio.isEmpty ||
-                    settings.audio.usesMicrophone && snapshot.microphone.isEmpty {
-                    message = "Clip saved. One or more selected audio sources supplied no samples."
-                }
-            } catch {
-                message = error.localizedDescription
-            }
-        }
-    }
-
-    func stop() {
-        guard phase != .idle, phase != .stopping else { return }
-        movie?.markStopped()
-        phase = .stopping
-        limit?.cancel()
-        limit = nil
-        shortcut = nil
-        startup?.cancel()
-        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
-        indicator?.button?.title = " Stopping…"
-        indicator?.button?.isEnabled = false
-        buffer?.freeze()
-        let picker = SCContentSharingPicker.shared
-        picker.remove(self)
-        picker.isActive = false
-        // Keep the delegate alive through file finalization, even after the panel disappears.
-        Task { [self] in
-            await startup?.value
-            startup = nil
-            let wasRecording = streamRunning && recording != nil
-            if let stream, startRequested, !stoppedExternally {
-                // Detach sinks independently of stopCapture so an OS stop error
-                // cannot keep appending to a file or filling the replay buffer.
-                if let recording, movie?.finished == false { try? stream.removeRecordingOutput(recording) }
-                if let buffer {
-                    try? stream.removeStreamOutput(buffer, type: .screen)
-                    if settings.audio.usesSystem { try? stream.removeStreamOutput(buffer, type: .audio) }
-                    if settings.audio.usesMicrophone { try? stream.removeStreamOutput(buffer, type: .microphone) }
-                }
-                do { try await stream.stopCapture() }
-                catch {
-                    if !stoppedExternally, (error as? SCStreamError)?.code != .attemptToStopStreamState {
-                        do { try await stream.stopCapture() }
-                        catch { if message == nil { message = error.localizedDescription } }
-                    }
-                }
-            }
-            startRequested = false
-            streamRunning = false
-            stoppedExternally = false
-            await buffer?.close()
-            buffer = nil
-            if let movie {
-                do {
-                    saved = try await movie.finalize(started: wasRecording)
-                    if let warning = movie.warning { message = warning }
-                } catch {
-                    if message == nil { message = CaptureSettings.message(for: error) }
-                }
-            }
-            stream = nil
-            if let indicator { NSStatusBar.system.removeStatusItem(indicator) }
-            indicator = nil
-            recording = nil
-            movie = nil
-            buffered = 0
-            phase = .idle
-            releaseIfFinished()
-        }
-    }
-
-    nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Task { @MainActor in
-            guard self.stream === stream else { return }
-            self.stoppedExternally = true
-            if self.phase != .stopping, (error as? SCStreamError)?.code != .userStopped {
-                self.message = CaptureSettings.message(for: error)
-            }
-            self.stop()
-        }
-    }
-
-    private func finish(_ output: SCRecordingOutput, error: Error?) {
-        guard recording === output, let movie, !movie.finished else { return }
-        movie.complete(error: error)
-        stop()
-    }
-
-    nonisolated func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        Task { @MainActor in self.finish(recordingOutput, error: nil) }
-    }
-
-    nonisolated func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
-        Task { @MainActor in self.finish(recordingOutput, error: error) }
+        throw QError("The output name is already in use. Review the recording in the output folder.")
     }
 }
 
@@ -709,7 +290,7 @@ final class CaptureReplay: NSObject, SCStreamOutput, @unchecked Sendable {
     private let interval: CMTime
     private let historyDuration: Double
     private let audioMode: CaptureAudio
-    private let failed: (String) -> Void
+    private let failed: @Sendable (String) -> Void
     private var encoder: VTCompressionSession?
     private var timer: DispatchSourceTimer?
     private var accepting = true
@@ -720,9 +301,10 @@ final class CaptureReplay: NSObject, SCStreamOutput, @unchecked Sendable {
     private var lastKey = CMTime.invalid
 
     init(width: Int, height: Int, settings: CaptureSettings,
-         progress: @escaping (Int) -> Void, failed: @escaping (String) -> Void) throws {
+         progress: @escaping @Sendable (Int) -> Void, failed: @escaping @Sendable (String) -> Void) throws {
         self.failed = failed
-        interval = CMTime(value: 1, timescale: CMTimeScale(settings.fps))
+        let fps = settings.replayFrameRate
+        interval = CMTime(value: 1, timescale: CMTimeScale(fps))
         historyDuration = Double(settings.history)
         audioMode = settings.audio
         history = CaptureHistory(seconds: settings.history, interval: interval, progress: progress)
@@ -733,13 +315,13 @@ final class CaptureReplay: NSObject, SCStreamOutput, @unchecked Sendable {
                                                 imageBufferAttributes: nil, compressedDataAllocator: nil,
                                                 outputCallback: nil, refcon: nil, compressionSessionOut: &session)
         guard status == noErr, let session else { throw QError("Could not start the H.264 encoder (\(status)).") }
-        let bitRate = min(14_000_000, max(2_000_000, width * height * settings.fps / 8))
+        let bitRate = min(14_000_000, max(2_000_000, width * height * fps / 8))
         let properties: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_AverageBitRate: bitRate,
-            kVTCompressionPropertyKey_ExpectedFrameRate: settings.fps,
-            kVTCompressionPropertyKey_MaxKeyFrameInterval: settings.fps * 3 / 4,
+            kVTCompressionPropertyKey_ExpectedFrameRate: fps,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval: fps * 3 / 4,
             kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: 0.75
         ]
         guard VTSessionSetProperties(session, propertyDictionary: properties as CFDictionary) == noErr,
@@ -838,7 +420,7 @@ final class CaptureReplay: NSObject, SCStreamOutput, @unchecked Sendable {
     private func abort(_ status: OSStatus) {
         guard encoder != nil else { return }
         shutdown()
-        failed("The replay encoder stopped (\(status)). Try a smaller size or lower frame rate.")
+        failed(String(localized: "The replay encoder stopped (\(status)). Try a smaller size or lower frame rate."))
     }
 
     func snapshot() async throws -> CaptureClip {
@@ -884,18 +466,19 @@ final class CaptureReplay: NSObject, SCStreamOutput, @unchecked Sendable {
 
 // VideoToolbox can return frames from a different thread than the audio queue.
 // A snapshot retains its own immutable references while encoding continues.
-private final class CaptureHistory {
+final class CaptureHistory {
     private let lock = NSLock()
     private let seconds: Int
     private let interval: CMTime
-    private let progress: (Int) -> Void
-    private let byteLimit = 160 * 1024 * 1024
+    private let progress: @Sendable (Int) -> Void
+    private let byteLimit: Int
     private var video = [CMSampleBuffer]()
     private var audio = [[CMSampleBuffer](), [CMSampleBuffer]()]
     private var bytes = 0
     private var reported = 0
 
-    init(seconds: Int, interval: CMTime, progress: @escaping (Int) -> Void) {
+    init(seconds: Int, interval: CMTime, byteLimit: Int = 160 * 1024 * 1024, progress: @escaping @Sendable (Int) -> Void) {
+        self.byteLimit = byteLimit
         self.seconds = seconds
         self.interval = interval
         self.progress = progress
@@ -916,6 +499,7 @@ private final class CaptureHistory {
             if let last = video.last, time <= last.presentationTimeStamp { return }
             let key = isKey(sample)
             guard !video.isEmpty || key else { return }
+            if video.isEmpty { discardAudio(endingBy: time) }
             video.append(sample)
             bytes += size(sample)
             if key || bytes > byteLimit { prune(at: time) }
@@ -943,6 +527,15 @@ private final class CaptureHistory {
         }
     }
 
+    // Keep a straddling packet. CapturePCM trims that packet at save time.
+    private func discardAudio(endingBy start: CMTime) {
+        for track in audio.indices {
+            let expired = audio[track].prefix { $0.presentationTimeStamp + $0.duration <= start }
+            for sample in expired { bytes -= size(sample) }
+            audio[track].removeFirst(expired.count)
+        }
+    }
+
     // Drop whole groups from RAM as the window advances. The exact privacy
     // boundary is applied separately when a snapshot is taken.
     private func prune(at time: CMTime) {
@@ -950,21 +543,14 @@ private final class CaptureHistory {
         var remove = 0
         for i in video.indices.dropFirst() {
             if video[i].presentationTimeStamp > cutoff && bytes <= byteLimit { break }
-            if isKey(video[i]) {
-                remove = i
-                if bytes > byteLimit { break }
-            }
+            guard isKey(video[i]) else { continue }
+            // A single incoming frame can exceed an entire quiet group.
+            // Account for each group before deciding whether to discard another.
+            for sample in video[remove..<i] { bytes -= size(sample) }
+            remove = i
+            discardAudio(endingBy: video[i].presentationTimeStamp)
         }
-        if remove > 0 {
-            for sample in video.prefix(remove) { bytes -= size(sample) }
-            video.removeFirst(remove)
-            let start = video[0].presentationTimeStamp
-            for i in audio.indices {
-                let expired = audio[i].prefix { $0.presentationTimeStamp + $0.duration <= start }
-                for sample in expired { bytes -= size(sample) }
-                audio[i].removeFirst(expired.count)
-            }
-        }
+        if remove > 0 { video.removeFirst(remove) }
         if bytes > byteLimit {
             // Pathological frame sizes or missing keyframes must not cause unbounded growth.
             reset()
@@ -1090,14 +676,8 @@ struct CaptureClip {
                     }
                     input.frameLength = input.frameCapacity
                     try sample.copyPCMData(fromRange: 0..<sample.numSamples, into: input.mutableAudioBufferList)
-                    var used = false
                     var error: NSError?
-                    let status = converter.convert(to: converted, error: &error) { _, flag in
-                        if used { flag.pointee = .noDataNow; return nil }
-                        used = true
-                        flag.pointee = .haveData
-                        return input
-                    }
+                    let status = QPCM.convert(input, using: converter, to: converted, error: &error)
                     guard status != .error, let data = converted.floatChannelData else {
                         throw error ?? QError("Could not convert microphone or system audio.")
                     }
@@ -1113,17 +693,23 @@ struct CaptureClip {
         return [try CapturePCM.buffer(mixed, at: start)]
     }
 
+    func save(in folder: URL) async throws -> URL {
+        let url = try Q.uniqueOutput("Clip", ext: "mp4", in: folder)
+        try await write(to: url)
+        return url
+    }
+
     func write(to url: URL) async throws {
         guard let first = video.first, first.presentationTimeStamp == start,
               first.sampleAttachments.first?[.notSync] as? Bool != true,
               [video, audio, microphone].allSatisfy({ track in
                   track.allSatisfy { $0.presentationTimeStamp >= start && $0.presentationTimeStamp < end }
               }) else { throw QError("Clip timing is invalid. No file was written.") }
-        let scratch = url.deletingLastPathComponent().appendingPathComponent(".clip-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: scratch) }
+        let stage = try QExportStage(in: url.deletingLastPathComponent(), access: .ownerOnly)
+        let scratch = stage.workspace.appendingPathComponent("clip.mp4")
         let export = try CaptureMovieWriter(url: scratch, clip: self)
         try await export.finish(start: start, end: end)
-        try FileManager.default.moveItem(at: scratch, to: url)
+        _ = try stage.publish(scratch, to: url)
     }
 }
 
@@ -1156,8 +742,12 @@ private final class CaptureMovieWriter: @unchecked Sendable {
                 guard let sample = pending ?? packet() else { return nil }
                 pending = packet()
                 guard pending == nil, input.mediaType == .video, sample.numSamples == 1,
-                      sample.presentationTimeStamp + sample.duration < end else { return sample }
+                      sample.outputPresentationTimeStamp + sample.outputDuration < end else { return sample }
+                // Copying with new timing drops the reader's presentation edit.
+                // Keep both timestamps on its output timeline to preserve sync.
                 var timing = try sample.sampleTimingInfo(at: 0)
+                timing.presentationTimeStamp = sample.outputPresentationTimeStamp
+                timing.decodeTimeStamp = sample.outputDecodeTimeStamp
                 timing.duration = end - timing.presentationTimeStamp
                 return try CMSampleBuffer(copying: sample, withNewTiming: [timing])
             }
@@ -1214,8 +804,7 @@ private final class CaptureMovieWriter: @unchecked Sendable {
     func finish(start: CMTime, end: CMTime) async throws {
         if let reader, !reader.startReading() { throw reader.error ?? QError("Could not read the recording.") }
         guard writer.startWriting() else { throw writer.error ?? QError("Could not start the MP4 export.") }
-        // Match ScreenCaptureKit's owner-only files on volumes with POSIX permissions.
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: writer.outputURL.path)
+        // Both callers use a private folder and validate the file before publication.
         writer.startSession(atSourceTime: start)
         try await withCheckedThrowingContinuation { reply in
             pending = reply
@@ -1230,7 +819,6 @@ private final class CaptureMovieWriter: @unchecked Sendable {
         writer.endSession(atSourceTime: end)
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? QError("Could not finish the MP4 file.") }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: writer.outputURL.path)
     }
 
     private func watchProgress() {

@@ -3,22 +3,8 @@ import CoreMedia
 import CoreVideo
 import ImageIO
 import ScreenCaptureKit
-import SwiftUI
 import Translation
 import UniformTypeIdentifiers
-import Vision
-
-struct ScreenPanel: View {
-    let id: String
-
-    var body: some View {
-        if id == "screenshot" {
-            QScreenshotView()
-        } else {
-            QReaderView(translates: id == "translate")
-        }
-    }
-}
 
 // Decode and recognize away from the UI thread. ImageIO applies camera orientation
 // and bounds the working image without changing the saved screenshot bytes.
@@ -64,35 +50,14 @@ enum QScreenImage {
     }
 
     static func recognize(_ image: CGImage, language: String = "") async throws -> String {
-        try Task.checkCancellation()
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        if !language.isEmpty,
-           let supported = QReaderLanguage.match(Locale.Language(identifier: language),
-                                                  in: try request.supportedRecognitionLanguages()) {
-            request.recognitionLanguages = [supported]
-        } else {
-            request.automaticallyDetectsLanguage = true
-        }
-        try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        } onCancel: {
-            request.cancel()
-        }
-        try Task.checkCancellation()
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        try await QVisionText.read(image, language: language)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func save(_ bytes: Data, name: String, ext: String,
                      destination: (String, String) throws -> URL = Q.uniqueOutput) async throws -> URL {
         try Task.checkCancellation()
-        let output = try destination(name, ext)
-        try Task.checkCancellation()
-        try bytes.write(to: output, options: .withoutOverwriting)
-        return output
+        return try Q.writeExport(bytes, to: destination(name, ext), access: .ownerOnly)
     }
 
     static func hex(_ colour: NSColor) -> String? {
@@ -117,14 +82,13 @@ enum QScreenImage {
 
     // Only the system capture tool handles the click or drag and window selection.
     // Avoid a temporary image in a shared folder and remove it even on cancellation.
-    typealias Command = (String, [String]) async throws -> String
+    typealias Command = @MainActor @Sendable (String, [String]) async throws -> String
     typealias Still = (png: Data, preview: CGImage)
 
-    static func capture(interactive: Bool, run: Command = Q.run) async throws -> Still {
+    static func capture(interactive: Bool, run: Command = { try await Q.run($0, $1) }) async throws -> Still {
         try Task.checkCancellation()
         let fm = FileManager.default
-        let folder = fm.temporaryDirectory.appendingPathComponent("QUANT-" + UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let folder = try QOwnerAccess.makeScratch()
         defer { try? fm.removeItem(at: folder) }
         let file = folder.appendingPathComponent("Screen.png")
         do {
@@ -148,155 +112,12 @@ enum QScreenImage {
         return (bytes, preview)
     }
 
-    @MainActor static func take(interactive: Bool, window: NSWindow?, run: Command = Q.run) async throws -> Still {
+    @MainActor static func take(interactive: Bool, window: NSWindow?, run: Command = { try await Q.run($0, $1) }) async throws -> Still {
         let opacity = window?.alphaValue ?? 1
         window?.alphaValue = 0
         defer { window?.alphaValue = opacity }
         try await Task.sleep(for: .milliseconds(180))
         return try await capture(interactive: interactive, run: run)
-    }
-}
-
-private struct QScreenshotView: View {
-    @State private var autoSave = true
-    @State private var autoCopy = false
-    @State private var delay = 0
-    @State private var png: Data?
-    @State private var preview: CGImage?
-    @State private var file: URL?
-    @State private var swatch: NSColor?
-    @State private var hex = ""
-    @State private var message = ""
-    @State private var problem = ""
-    @State private var job: Task<Void, Never>?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Button { shoot(interactive: true) } label: {
-                            Label("Select area or window", systemImage: "viewfinder")
-                        }.buttonStyle(.borderedProminent)
-                        Button { shoot(interactive: false) } label: {
-                            Label("Main display", systemImage: "display")
-                        }
-                        Button { sample() } label: { Label("Pick colour", systemImage: "eyedropper") }
-                    }
-                    Text("Drag to capture an area. Press Space to switch to a window or Esc to cancel.")
-                        .foregroundStyle(.secondary)
-                    Divider()
-                    HStack(spacing: 18) {
-                        Toggle("Save PNG", isOn: $autoSave)
-                        Toggle("Copy to clipboard", isOn: $autoCopy)
-                        Spacer()
-                        Stepper("Delay \(delay) s", value: $delay, in: 0...10)
-                            .fixedSize()
-                    }
-                    if !autoCopy && !autoSave {
-                        Text("Preview only. You can save or copy the image afterwards.").foregroundStyle(.secondary)
-                    }
-                }.padding(8)
-            }.disabled(job != nil)
-            if job != nil || !message.isEmpty {
-                HStack {
-                    if job != nil { ProgressView().controlSize(.small) }
-                    Text(message).foregroundStyle(.secondary)
-                    if job != nil {
-                        Spacer()
-                        Button("Cancel") { job?.cancel() }
-                    }
-                }
-            }
-            if !problem.isEmpty {
-                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-            }
-            if let swatch {
-                HStack {
-                    RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: swatch)).frame(width: 38, height: 30)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.5)))
-                    Text(hex).monospaced().textSelection(.enabled)
-                    Spacer()
-                    Button("Copy hex") { Q.copy(hex); message = "Colour copied." }
-                }
-            }
-            if let preview, let png {
-                Image(preview, scale: 1, label: Text("Screenshot preview"))
-                    .resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 250)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                HStack {
-                    Button("Copy image") { copy(png) }
-                    if file == nil {
-                        Button("Save PNG") { start { try await save(png) } }
-                    }
-                }.disabled(job != nil)
-                if let file { ResultFile(url: file) }
-            }
-        }
-        .onDisappear { job?.cancel() }
-    }
-
-    private func start(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard job == nil else { return }
-        problem = ""
-        message = ""
-        job = Task {
-            defer { job = nil }
-            do { try await operation() }
-            catch {
-                message = ""
-                if !Task.isCancelled { problem = error.localizedDescription }
-            }
-        }
-    }
-
-    private func shoot(interactive: Bool) {
-        let window = NSApp.keyWindow
-        start {
-            for second in stride(from: delay, to: 0, by: -1) {
-                message = "Starting capture in \(second) s…"
-                try await Task.sleep(for: .seconds(1))
-            }
-            message = "Taking screenshot…"
-            let (data, image) = try await QScreenImage.take(interactive: interactive, window: window)
-            try Task.checkCancellation()
-            png = data
-            preview = image
-            file = nil
-            message = "Screenshot ready."
-            if autoSave {
-                do { try await save(data) }
-                catch { problem = error.localizedDescription }
-            }
-            try Task.checkCancellation()
-            if autoCopy { copy(data) }
-        }
-    }
-
-    private func save(_ data: Data) async throws {
-        file = try await QScreenImage.save(data, name: "Screenshot", ext: "png")
-        message = "Screenshot saved."
-    }
-
-    private func copy(_ data: Data) {
-        let board = NSPasteboard.general
-        board.clearContents()
-        if board.setData(data, forType: .png) {
-            message = "Screenshot copied."
-        } else {
-            problem = "Could not copy the screenshot. Save the PNG or try again."
-        }
-    }
-
-    private func sample() {
-        start {
-            guard let colour = await NSColorSampler().sample(), let value = QScreenImage.hex(colour) else { return }
-            try Task.checkCancellation()
-            swatch = colour
-            hex = value
-            if autoCopy { Q.copy(hex) }
-            message = autoCopy ? "Colour copied." : "Colour ready."
-        }
     }
 }
 
@@ -306,6 +127,7 @@ struct QScreenRegion {
     let display: CGDirectDisplayID
     let size: CGSize
     let rect: CGRect
+    static let minimumEdge: CGFloat = 8
 
     static func clipped(from start: CGPoint, to end: CGPoint, in size: CGSize) -> CGRect {
         CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
@@ -313,130 +135,42 @@ struct QScreenRegion {
             .integral.intersection(CGRect(origin: .zero, size: size))
     }
 
+    /// Move the selection, or resize its lower-right corner, in display points.
+    /// Start with a centered strip only when the user asks for an adjustment.
+    static func adjusted(_ rect: CGRect, by delta: CGVector, resize: Bool, in size: CGSize) -> CGRect {
+        let w = floor(size.width), h = floor(size.height)
+        guard w.isFinite, h.isFinite, w >= minimumEdge, h >= minimumEdge else { return .zero }
+        var r = rect
+        if r.width < minimumEdge || r.height < minimumEdge ||
+            !CGRect(x: 0, y: 0, width: w, height: h).contains(r) {
+            r.size = CGSize(width: min(320, w), height: min(140, h))
+            r.origin = CGPoint(x: floor((w - r.width) / 2), y: floor((h - r.height) / 2))
+        }
+        if resize {
+            r.size.width = min(w - r.minX, max(minimumEdge, r.width + delta.dx))
+            r.size.height = min(h - r.minY, max(minimumEdge, r.height + delta.dy))
+        } else {
+            r.origin.x = min(w - r.width, max(0, r.minX + delta.dx))
+            r.origin.y = min(h - r.height, max(0, r.minY + delta.dy))
+        }
+        return r
+    }
+
     func configuration(scale: CGFloat) throws -> SCStreamConfiguration {
         // Large Retina regions still get more than one sample per logical
         // point. Limit queued pixel memory without reducing normal text crops.
-        let density = min(scale, max(1, 2880 / max(rect.width, rect.height)))
-        guard !rect.isEmpty, CGRect(origin: .zero, size: size).contains(rect),
-              scale.isFinite, scale > 0,
-              let width = Int(exactly: (rect.width * density).rounded()), width > 0,
+        guard rect.width.isFinite, rect.height.isFinite, !rect.isEmpty,
+              CGRect(origin: .zero, size: size).contains(rect), scale.isFinite, scale > 0 else {
+            throw QError("Choose a valid area on one display.")
+        }
+        let density = min(scale, 2880 / max(rect.width, rect.height))
+        guard let width = Int(exactly: (rect.width * density).rounded()), width > 0,
               let height = Int(exactly: (rect.height * density).rounded()), height > 0 else {
             throw QError("Choose a valid area on one display.")
         }
-        let config = SCStreamConfiguration()
+        let config = QScreenLiveReader.configuration(width: width, height: height)
         config.sourceRect = rect
-        config.width = width
-        config.height = height
-        config.showsCursor = false
-        config.streamName = "QUANT Live Reader"
-        config.minimumFrameInterval = CMTime(value: 1, timescale: QScreenLiveReader.rate)
-        config.queueDepth = 3
-        config.pixelFormat = kCVPixelFormatType_32BGRA
-        config.capturesAudio = false
-        config.captureMicrophone = false
         return config
-    }
-}
-
-private final class QScreenRegionPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    private var callback: ((QScreenRegion?) -> Void)?
-    private weak var original: NSWindow?
-    private var originalAlpha: CGFloat = 1
-
-    init(screen: NSScreen, display: CGDirectDisplayID, completion: @escaping (QScreenRegion?) -> Void) {
-        let size = screen.frame.size
-        super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        callback = completion
-        original = NSApp.keyWindow
-        originalAlpha = original?.alphaValue ?? 1
-        isReleasedWhenClosed = false
-        isOpaque = false
-        hasShadow = false
-        backgroundColor = .clear
-        level = .popUpMenu
-        collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
-        setFrame(screen.frame, display: false)
-        let canvas = QScreenRegionCanvas(frame: CGRect(origin: .zero, size: size))
-        canvas.selected = { [weak self] rect in
-            self?.finish(QScreenRegion(display: display, size: size, rect: rect))
-        }
-        contentView = canvas
-    }
-
-    func present() {
-        original?.alphaValue = 0
-        makeKeyAndOrderFront(nil)
-    }
-
-    func finish(_ region: QScreenRegion? = nil) {
-        guard let action = callback else { return }
-        callback = nil
-        original?.alphaValue = originalAlpha
-        orderOut(nil)
-        action(region)
-    }
-
-    override func resignKey() {
-        super.resignKey()
-        finish()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { finish() } else { super.keyDown(with: event) }
-    }
-
-    override func cancelOperation(_ sender: Any?) { finish() }
-}
-
-private final class QScreenRegionCanvas: NSView {
-    override var isFlipped: Bool { true }
-    var selected: ((CGRect) -> Void)?
-    private var start: CGPoint?
-    private var area: CGRect = .zero
-
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
-
-    override func rightMouseDown(with event: NSEvent) { window?.cancelOperation(nil) }
-
-    override func mouseDown(with event: NSEvent) {
-        start = convert(event.locationInWindow, from: nil)
-        area = .zero
-        needsDisplay = true
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start else { return }
-        area = QScreenRegion.clipped(from: start, to: convert(event.locationInWindow, from: nil), in: bounds.size)
-        needsDisplay = true
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        mouseDragged(with: event)
-        start = nil
-        if area.width >= 8 && area.height >= 8 { selected?(area) }
-        else { area = .zero; needsDisplay = true }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let shade = NSBezierPath(rect: bounds)
-        if !area.isEmpty { shade.appendRect(area) }
-        shade.windingRule = .evenOdd
-        NSColor.black.withAlphaComponent(0.33).setFill()
-        shade.fill()
-        if !area.isEmpty {
-            NSColor.systemMint.setStroke()
-            NSBezierPath(rect: area).stroke()
-        } else {
-            let text = NSAttributedString(string: "Drag over text to start live reading   ·   Esc to cancel",
-                                          attributes: [.font: NSFont.systemFont(ofSize: 15, weight: .medium),
-                                                       .foregroundColor: NSColor.white])
-            let label = CGRect(x: bounds.midX - text.size().width / 2, y: 58,
-                               width: text.size().width, height: text.size().height)
-            NSColor.black.withAlphaComponent(0.78).setFill()
-            NSBezierPath(roundedRect: label.insetBy(dx: -16, dy: -10), xRadius: 10, yRadius: 10).fill()
-            text.draw(in: label)
-        }
     }
 }
 
@@ -487,11 +221,28 @@ final class QScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
-        guard let address = CVPixelBufferGetBaseAddress(buffer),
-              let pixels = CGDataProvider(data: Data(bytes: address, count: stride * height) as CFData),
+        let rowBytes = width * 4
+        guard width > 0, height > 0, stride >= rowBytes,
+              let address = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let data: Data
+        if stride == rowBytes {
+            data = Data(bytes: address, count: rowBytes * height)
+        } else {
+            // Padding belongs to the buffer allocation and can change even
+            // when every visible pixel stays the same.
+            var packed = Data(count: rowBytes * height)
+            packed.withUnsafeMutableBytes { destination in
+                guard let base = destination.baseAddress else { return }
+                for row in 0..<height {
+                    memcpy(base.advanced(by: row * rowBytes), address.advanced(by: row * stride), rowBytes)
+                }
+            }
+            data = packed
+        }
+        guard let pixels = CGDataProvider(data: data as CFData),
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
                        space: space, bitmapInfo: CGBitmapInfo(rawValue: format), provider: pixels,
                        decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
@@ -499,9 +250,37 @@ final class QScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
 
 struct QScreenLiveReader {
     static let rate: Int32 = 5
-    let region: QScreenRegion
+    let region: QScreenRegion?
     let filter: SCContentFilter
     let config: SCStreamConfiguration
+
+    static func configuration(width: Int, height: Int) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.width = width
+        config.height = height
+        config.showsCursor = false
+        config.streamName = "QUANT Live Reader"
+        config.minimumFrameInterval = CMTime(value: 1, timescale: QScreenLiveReader.rate)
+        config.queueDepth = 3
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.capturesAudio = false
+        config.captureMicrophone = false
+        return config
+    }
+
+    // Keep the system picker's window filter for the whole read. This path
+    // never needs the list of displays or other apps' windows.
+    init(window: SCContentFilter) throws {
+        guard window.style == .window else { throw QError("The chosen source changed. Choose it again.") }
+        let frame = try QShareSource.dimensions(for: window.contentRect.size,
+                                                density: CGFloat(window.pointPixelScale), maxEdge: 2880)
+        region = nil
+        filter = window
+        config = Self.configuration(width: frame.width, height: frame.height)
+        config.ignoreShadowsSingleWindow = true
+        config.scalesToFit = true
+        config.preservesAspectRatio = true
+    }
 
     init(_ region: QScreenRegion) async throws {
         self.region = region
@@ -528,8 +307,9 @@ struct QScreenLiveReader {
         try await stream.startCapture()
         // Stop the underlying capture immediately, even when Vision is still
         // loading its model and cannot return control to the scan loop yet.
-        frames.delivery.continuation.onTermination = { [weak stream] _ in
-            stream?.stopCapture { _ in }
+        let stop: @MainActor @Sendable () -> Void = { stream.stopCapture { _ in } }
+        frames.delivery.continuation.onTermination = { _ in
+            Task { @MainActor in stop() }
         }
         defer { withExtendedLifetime(stream) { frames.delivery.continuation.finish() } }
         let first = Task {
@@ -540,9 +320,9 @@ struct QScreenLiveReader {
         var iterator = frames.delivery.stream.makeAsyncIterator()
         try await withTaskCancellationHandler {
             try await Self.scan(language: language, every: .zero, frame: {
-                guard let image = try await iterator.next() else { throw CancellationError() }
+                guard let image = try await iterator.next(isolation: MainActor.shared) else { throw CancellationError() }
                 first.cancel()
-                guard CGDisplayBounds(region.display).size == region.size else {
+                if let region, CGDisplayBounds(region.display).size != region.size {
                     throw QError("Display layout changed. Select the live area again.")
                 }
                 return image
@@ -593,61 +373,13 @@ struct QScreenLiveReader {
     }
 }
 
-// A user-enabled caption remains click-through and never takes key focus from
-// the app being read. Put it at the opposite edge from the selected text.
-private final class QScreenCaptions: NSPanel {
-    init(screen: NSScreen, region: QScreenRegion) {
-        let visible = screen.visibleFrame
-        let width = min(780, visible.width * 0.85)
-        let y = region.rect.midY > region.size.height / 2 ? visible.maxY - 134 : visible.minY + 28
-        let frame = CGRect(x: visible.midX - width / 2, y: y, width: width, height: 106)
-        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        isReleasedWhenClosed = false
-        isOpaque = false
-        ignoresMouseEvents = true
-        hidesOnDeactivate = false
-        hasShadow = false
-        backgroundColor = .clear
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-    }
-
-    func show(_ text: String) {
-        let label = Text(text).font(.system(size: 21, weight: .medium))
-            .lineLimit(3).truncationMode(.head).multilineTextAlignment(.center)
-            .foregroundStyle(.white).padding(.horizontal, 16).padding(.vertical, 10)
-            .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 10))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        contentView = NSHostingView(rootView: label)
-        orderFrontRegardless()
-    }
-}
-
-struct QReaderLanguage: Identifiable {
-    let code: Locale.Language
-    var id: String { code.minimalIdentifier }
-    var name: String { Locale(identifier: "en").localizedString(forIdentifier: id) ?? id }
-
-    static func match(_ wanted: Locale.Language, in supported: [String]) -> String? {
-        if let match = supported.first(where: { Locale.Language(identifier: $0).isEquivalent(to: wanted) }) {
-            return match
-        }
-        // Translation offers more regional variants than Vision. Respect
-        // script differences, e.g. Traditional versus Simplified Chinese.
-        return supported.first {
-            let candidate = Locale.Language(identifier: $0)
-            return candidate.languageCode == wanted.languageCode && candidate.script == wanted.script
-        }
-    }
-
+extension QReaderLanguage {
     static func choices(translates: Bool) async -> [Self] {
         let languages: [Locale.Language]
         if translates {
             languages = await LanguageAvailability().supportedLanguages
         } else {
-            let recognition = VNRecognizeTextRequest()
-            recognition.recognitionLevel = .accurate
-            languages = ((try? recognition.supportedRecognitionLanguages()) ?? [])
+            languages = ((try? QVisionText.languages()) ?? [])
                 .map { Locale.Language(identifier: $0) }
         }
         var seen = Set<String>()
@@ -769,401 +501,5 @@ struct QReaderTranslationState {
         pending = queue.isEmpty ? nil : queue.removeFirst()
         if let response { self.response = response }
         return true
-    }
-}
-
-private struct QReaderView: View {
-    let translates: Bool
-    @State private var choices: [QReaderLanguage] = []
-    @State private var source = ""
-    @State private var target = ""
-    @State private var languagesLoaded = false
-    @State private var text = ""
-    @State private var preview: CGImage?
-    @State private var file: URL?
-    @State private var live = false
-    @State private var preparingLive = false
-    @State private var copyChanges = false
-    @State private var showCaptions = false
-    @State private var captions: QScreenCaptions?
-    @State private var hideCaption: Task<Void, Never>?
-    @State private var message = ""
-    @State private var problem = ""
-    @State private var job: Task<Void, Never>?
-    @State private var picker: QScreenRegionPanel?
-    @State private var translation = QReaderTranslationState()
-
-    private var pending: QReaderTranslation? { translation.pending }
-    private var output: String { translation.response?.targetText ?? "" }
-    private var detected: String {
-        guard let language = translation.response?.sourceLanguage else { return "" }
-        return QReaderLanguage.match(language, in: choices.map(\.id)) ?? ""
-    }
-    private var busy: Bool { job != nil || picker != nil || pending != nil }
-    private var badPair: Bool { translates && (target.isEmpty || target == source) }
-    private var result: String { translates ? output : text }
-    private var reverseCode: String { source.isEmpty ? detected : source }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    languageControls
-                    HStack {
-                        Button { capture() } label: { Label("Select area", systemImage: "viewfinder") }
-                            .buttonStyle(.borderedProminent)
-                        Button { selectLive() } label: { Label("Live area…", systemImage: "livephoto") }
-                        Button("Open image…") { chooseFile() }
-                        Button("Paste image") { paste() }
-                    }.disabled(badPair)
-                    Text("Drag over text or press Space to select a window. Live reads changes up to \(QScreenLiveReader.rate) times per second. Select just the text for faster results.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    if translates {
-                        Toggle("Show live subtitles over other windows on this display", isOn: $showCaptions)
-                    } else {
-                        Toggle("Copy new text to the clipboard during live reading", isOn: $copyChanges)
-                    }
-                }.padding(8)
-            }.disabled(busy)
-            status
-            if translates || !text.isEmpty || preview != nil { sourceEditor }
-            if !output.isEmpty {
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Translation").font(.headline)
-                            Spacer()
-                            Button("Copy translation") { copyResult() }
-                            Button("Save text") { export() }.disabled(busy)
-                        }
-                        Text(output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    }.padding(6)
-                }
-            }
-            if let file { ResultFile(url: file) }
-            if translates {
-                Text("Apple Translation works on this Mac. macOS may ask to download language packs.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-        .background {
-            if let current = pending {
-                Color.clear
-                    .translationTask(source: current.from, target: current.to) { session in
-                        await translate(current, session: session)
-                    }
-                    .id(current.id)
-            }
-        }
-        .task {
-            let languages = await QReaderLanguage.choices(translates: translates)
-            guard !Task.isCancelled else { return }
-            choices = languages
-            languagesLoaded = true
-            if translates {
-                target = QReaderLanguage.match(Locale.current.language, in: languages.map(\.id))
-                    ?? languages.first(where: { $0.id == "en" })?.id ?? languages.first?.id ?? ""
-                if languages.isEmpty { problem = "No translation languages are available on this Mac." }
-            }
-        }
-        .onDisappear { if busy { stop() } }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-            if live || picker != nil { stop() }
-        }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in
-            if live || picker != nil { stop() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
-            if live || picker != nil { stop() }
-        }
-    }
-
-    @ViewBuilder private var languageControls: some View {
-        HStack {
-            Picker(translates ? "From" : "Text language", selection: $source) {
-                Text("Auto-detect").tag("")
-                ForEach(choices) { Text($0.name).tag($0.id) }
-            }.onChange(of: source) { resetOutput() }
-            if translates {
-                Button {
-                    let previous = target
-                    target = reverseCode
-                    source = previous
-                    if !output.isEmpty { text = output; preview = nil }
-                    resetOutput()
-                } label: { Image(systemName: "arrow.left.arrow.right") }
-                .help("Swap languages").accessibilityLabel("Swap languages")
-                .disabled(reverseCode.isEmpty || target.isEmpty)
-                Picker("To", selection: $target) {
-                    if choices.isEmpty { Text(languagesLoaded ? "Unavailable" : "Loading…").tag("") }
-                    ForEach(choices) { Text($0.name).tag($0.id) }
-                }.onChange(of: target) { resetOutput() }
-            }
-        }
-        if translates && !target.isEmpty && target == source {
-            Text("Choose two different languages.").foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder private var status: some View {
-        if busy || !message.isEmpty {
-            HStack {
-                if live {
-                    Label("Live", systemImage: "record.circle.fill").foregroundStyle(.red)
-                    if preparingLive || pending != nil { ProgressView().controlSize(.small) }
-                } else if busy { ProgressView().controlSize(.small) }
-                Text(message).foregroundStyle(.secondary)
-                if busy {
-                    Spacer()
-                    Button(live ? "Stop live" : "Cancel") { stop() }
-                }
-            }
-        }
-        if !problem.isEmpty {
-            Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-        }
-    }
-
-    private var sourceEditor: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(translates ? "Text or reply" : "Recognized text").font(.headline)
-                    if source.isEmpty, let language = choices.first(where: { $0.id == detected }) {
-                        Text(language.name).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if translates {
-                        Button("Translate") { requestTranslation() }
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.return, modifiers: .command)
-                            .disabled(busy || badPair || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    } else {
-                        Button("Copy text") { copyResult() }.disabled(text.isEmpty)
-                        Button("Save text") { export() }.disabled(busy || text.isEmpty)
-                    }
-                    Button("Clear") {
-                        preview = nil
-                        text = ""
-                        resetOutput()
-                    }.disabled(busy || (text.isEmpty && preview == nil))
-                }
-                TextEditor(text: Binding(get: { text }, set: { text = $0; resetOutput() }))
-                    .scrollContentBackground(.hidden).padding(5).frame(height: translates ? 90 : 135)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.25)))
-                    .accessibilityLabel(translates ? "Text to translate" : "Recognized text")
-                    .disabled(busy)
-                if let preview {
-                    DisclosureGroup("Source image") {
-                        Image(preview, scale: 1, label: Text("Image used for recognition")).resizable().scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: 180)
-                        HStack {
-                            Text("\(preview.width) × \(preview.height) px").foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Read again") { start { try await read(preview) } }.disabled(badPair)
-                            Button("Save preview PNG") {
-                                start {
-                                    let data = try await QScreenImage.png(preview)
-                                    file = try await QScreenImage.save(data, name: "OCR", ext: "png")
-                                    message = "Image saved."
-                                }
-                            }
-                        }.disabled(busy)
-                    }
-                }
-            }.padding(6)
-        }
-    }
-
-    private func resetOutput() {
-        hideCaption?.cancel()
-        captions?.orderOut(nil)
-        translation = QReaderTranslationState()
-        file = nil
-        message = ""
-        problem = ""
-    }
-
-    private func copyResult() {
-        Q.copy(result)
-        message = "Text copied."
-    }
-
-    private func export() {
-        let data = Data(result.utf8)
-        start {
-            file = try await QScreenImage.save(data, name: translates ? "Translation" : "OCR", ext: "txt")
-            message = "Text saved."
-        }
-    }
-
-    private func start(liveMode: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
-        live = liveMode
-        preparingLive = liveMode
-        problem = ""
-        message = ""
-        job = Task {
-            defer {
-                if liveMode { translation.cancel() }
-                live = false
-                preparingLive = false
-                job = nil
-            }
-            do { try await action() }
-            catch {
-                if !Task.isCancelled {
-                    message = ""
-                    problem = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    private func stop() {
-        picker?.finish()
-        hideCaption?.cancel()
-        captions?.orderOut(nil)
-        translation.cancel()
-        job?.cancel()
-        message = live ? "Live reading stopped." : "Cancelled."
-        live = false
-    }
-
-    private func capture() {
-        let window = NSApp.keyWindow
-        start {
-            let capture = try await QScreenImage.take(interactive: true, window: window)
-            try await read(capture.preview)
-        }
-    }
-
-    private func chooseFile() {
-        Q.pickFile([.image]) { file in
-            start { try await read(QScreenImage.load(file)) }
-        }
-    }
-
-    private func paste() {
-        let board = NSPasteboard.general
-        guard let data = board.data(forType: .png) ?? board.data(forType: .tiff) else {
-            problem = "Copy an image first, or choose Open image."
-            return
-        }
-        start { try await read(QScreenImage.load(data)) }
-    }
-
-    private func selectLive() {
-        guard let screen = NSApp.keyWindow?.screen ?? NSScreen.main,
-              let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
-            problem = "Could not identify this display."
-            return
-        }
-        picker = QScreenRegionPanel(screen: screen, display: display.uint32Value) { region in
-            picker = nil
-            guard let region else { return }
-            start(liveMode: true) {
-                message = "Preparing live reading…"
-                let reader = try await QScreenLiveReader(region)
-                try Task.checkCancellation()
-                if translates && showCaptions { captions = QScreenCaptions(screen: screen, region: region) }
-                defer { hideCaption?.cancel(); captions?.orderOut(nil); captions = nil }
-                message = "Starting Apple Vision. The first run may take a little longer…"
-                try await reader.read(language: source) { image, value, changed in
-                    if preparingLive { resetOutput(); preparingLive = false }
-                    if changed {
-                        preview = image
-                        publish(value)
-                    }
-                }
-            }
-        }
-        picker?.present()
-    }
-
-    private func read(_ image: CGImage) async throws {
-        message = "Reading text…"
-        let recognized = try await QScreenImage.recognize(image, language: source)
-        try Task.checkCancellation()
-        preview = image
-        publish(recognized)
-    }
-
-    private func publish(_ recognized: String) {
-        text = recognized
-        if live && translates {
-            hideCaption?.cancel()
-            if let request = QReaderTranslation(text: recognized, source: source, target: target, choices: choices) {
-                translation.enqueue(request)
-                message = "Translating…"
-            } else if pending == nil {
-                clearCaptionAfterPause()
-            }
-            return
-        }
-        resetOutput()
-        if text.isEmpty {
-            message = live ? "Waiting for text…" : "No text found. Try a closer view or a different language."
-        } else if translates {
-            requestTranslation()
-        } else {
-            if live && copyChanges { Q.copy(text) }
-            message = live ? "Watching for changes." : "Text ready to copy or edit."
-        }
-    }
-
-    private func requestTranslation() {
-        guard let request = QReaderTranslation(text: text, source: source, target: target, choices: choices) else { return }
-        resetOutput()
-        message = "Translating…"
-        translation.begin(request)
-    }
-
-    private func clearCaptionAfterPause() {
-        message = "Waiting for text…"
-        hideCaption?.cancel()
-        hideCaption = Task {
-            do { try await Task.sleep(for: .milliseconds(1300)) } catch { return }
-            captions?.orderOut(nil)
-        }
-    }
-
-    private func translate(_ request: QReaderTranslation, session: TranslationSession) async {
-        guard pending?.id == request.id else { return }
-        do {
-            let response = try await request.perform(using: session, previous: live ? translation.response : nil)
-            try Task.checkCancellation()
-            guard translation.finish(request, with: response) else { return }
-            if live {
-                captions?.show(response.targetText.split(whereSeparator: \.isNewline).joined(separator: "\n"))
-                message = pending == nil ? "Watching for changes." : "Translating…"
-                if pending == nil && text.isEmpty { clearCaptionAfterPause() }
-            } else { message = "Translation ready." }
-        } catch {
-            guard translation.finish(request) else { return }
-            if error is CancellationError || Task.isCancelled {
-                translation.cancel()
-                job?.cancel()
-                message = "Translation cancelled."
-                return
-            }
-            if live && request.waitForNewText(after: error) {
-                if pending == nil { clearCaptionAfterPause() }
-                return
-            }
-            translation.cancel()
-            job?.cancel()
-            message = ""
-            if case TranslationError.unsupportedLanguagePairing = error {
-                problem = request.from == nil
-                    ? "The text may already be in the target language. Choose the source language or a different target."
-                    : "This language pair isn't supported. Choose a different source or target language."
-            } else if case TranslationError.unableToIdentifyLanguage = error {
-                problem = "Choose the source language or enter a longer passage."
-            } else {
-                problem = "Translation stopped. Check the installed language packs. \(error.localizedDescription)"
-            }
-        }
     }
 }

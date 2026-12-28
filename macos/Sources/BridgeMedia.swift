@@ -147,14 +147,8 @@ enum BridgePCM {
                                                                 frameCapacity: AVAudioFrameCount(capacity)) else {
                 throw QError("Could not allocate the system audio buffer.")
             }
-            var used = false
             var error: NSError?
-            let status = converter.convert(to: output, error: &error) { _, flag in
-                if used { flag.pointee = .noDataNow; return nil }
-                used = true
-                flag.pointee = .haveData
-                return input
-            }
+            let status = QPCM.convert(input, using: converter, to: output, error: &error)
             guard status != .error else { throw error ?? QError("Could not convert system audio.") }
             return output
         }
@@ -163,7 +157,7 @@ enum BridgePCM {
             pending.append(try BridgePCM.stereo(normalize(buffer)))
             let complete = pending.count / Self.block * Self.block
             guard complete > 0 else { return nil }
-            defer { pending.removeFirst(complete) }
+            defer { BridgeProtocol.discard(complete, from: &pending) }
             return pending.prefix(complete).suffix(4 * Self.block)
         }
     }
@@ -280,9 +274,9 @@ final class BridgePlayer: @unchecked Sendable {
     // slot as soon as its samples have been copied to the render buffer.
     private let pending = DispatchSemaphore(value: 8)
     private var engine: AVAudioEngine?
-    private let failure: @MainActor (String) -> Void
+    private let failure: @MainActor @Sendable (String) -> Void
 
-    init(route: AudioDeviceID, volume: Float, failure: @escaping @MainActor (String) -> Void) {
+    init(route: AudioDeviceID, volume: Float, failure: @escaping @MainActor @Sendable (String) -> Void) {
         self.failure = failure
         queue.async { [self] in
             guard !playback.isStopped else { return }
@@ -310,7 +304,8 @@ final class BridgePlayer: @unchecked Sendable {
                 self.engine = engine
             } catch {
                 playback.stop()
-                DispatchQueue.main.async { failure(error.localizedDescription) }
+                let message = error.localizedDescription
+                DispatchQueue.main.async { failure(message) }
             }
         }
     }
@@ -323,7 +318,7 @@ final class BridgePlayer: @unchecked Sendable {
             guard !playback.isStopped, let engine, DispatchTime.now() <= deadline else { return }
             guard engine.isRunning else {
                 playback.stop()
-                DispatchQueue.main.async { [failure] in failure("Audio output changed. Start a new session.") }
+                DispatchQueue.main.async { [failure] in failure(String(localized: "Audio output changed. Start a new session.")) }
                 return
             }
             playback.append(bytes)
@@ -345,7 +340,11 @@ final class BridgePlayer: @unchecked Sendable {
 
 /// Exactly one SCStream output is attached. Speaker sessions do not deliver
 /// screen frames, display sessions do not capture audio, and neither uses a mic.
-final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+///
+/// Mutable capture state is confined to `queue`. The stream installs its
+/// output on that queue, and test callers enter through the synchronous
+/// adapter below. The meter alone is independently protected by its mutex.
+final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     enum SpeakerStatus: Sendable { case waiting, silent, signal, decodeError }
 
     /// Only timestamps cross from the sample queue to the UI. A short hold
@@ -376,35 +375,50 @@ final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "quant.bridge.capture", qos: .userInitiated)
     private let sound: Bool
     private weak var link: BridgeLink?
-    private let failure: @MainActor (String) -> Void
+    private let failure: @MainActor @Sendable (String) -> Void
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
     private var speaker = BridgePCM.SpeakerPackets()
     private var sendingTone = false
-    private var mirrorGeneration: UInt32 = 0
+    // nil pauses both encoders. Zero selects JPEG and positive values identify AVC streams.
+    private var mirrorGeneration: UInt32? = 0
     private var encoder: BridgeMirrorEncoder?
-    private var needsKey = false
+    private var writingVideo = false
+    private var screenChanged = false
     private var lastScreen: CVPixelBuffer?
 
-    init(sound: Bool, link: BridgeLink, failure: @escaping @MainActor (String) -> Void) {
+    init(sound: Bool, link: BridgeLink, failure: @escaping @MainActor @Sendable (String) -> Void) {
         self.sound = sound
         self.link = link
         self.failure = failure
     }
 
-    func makeStream(displayID: CGDirectDisplayID) async throws -> SCStream {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        try Task.checkCancellation()
-        guard let display = sound ? content.displays.first : content.displays.first(where: { $0.displayID == displayID }) else {
-            throw QError("Display unavailable. Reconnect it and try again.")
+    @MainActor
+    func makeStream(source: SCContentFilter?) async throws -> SCStream {
+        let filter: SCContentFilter
+        if sound {
+            // System audio is application-scoped. Include applications with
+            // no visible window and exclude QUANT's sound via configuration.
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            try Task.checkCancellation()
+            guard let display = content.displays.first else { throw QError("Display unavailable. Reconnect it and try again.") }
+            filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+        } else {
+            // Never substitute a full display when a window is unavailable.
+            guard let source, source.style == .window || source.style == .display else {
+                throw QError("The chosen source changed. Choose it again.")
+            }
+            filter = source
         }
-        // System sound is application-scoped. Include even apps without a
-        // visible window, leaving QUANT out via excludesCurrentProcessAudio.
-        let filter = sound ? SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
-                           : SCContentFilter(display: display, excludingWindows: [])
-        let config = configuration(width: display.width, height: display.height)
+        let config = try configuration(size: filter.contentRect.size, density: CGFloat(filter.pointPixelScale))
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: sound ? .audio : .screen, sampleHandlerQueue: queue)
         return stream
+    }
+
+    func configuration(size: CGSize, density: CGFloat) throws -> SCStreamConfiguration {
+        if sound { return configuration(width: 16, height: 16) }
+        let frame = try QShareSource.dimensions(for: size, density: density, maxEdge: 1280)
+        return configuration(width: frame.width, height: frame.height)
     }
 
     func configuration(width: Int, height: Int) -> SCStreamConfiguration {
@@ -416,31 +430,29 @@ final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.sampleRate = 48_000
         config.channelCount = 2
         config.showsCursor = !sound
+        config.ignoreShadowsSingleWindow = true
+        config.scalesToFit = true
+        config.preservesAspectRatio = true
         config.minimumFrameInterval = CMTime(value: 1, timescale: sound ? 1 : 30)
         config.queueDepth = 3
         config.pixelFormat = kCVPixelFormatType_32BGRA
-        // Preserve the display aspect ratio, including portrait monitors.
-        // AVC Level 3.1 allows up to 3,600 16 × 16 blocks at 30 Hz.
-        let longest = Double(max(1, width, height))
-        var limit = min(1280.0, longest)
-        repeat {
-            let ratio = limit / longest
-            config.width = sound ? 16 : max(2, Int(Double(width) * ratio) & ~1)
-            config.height = sound ? 16 : max(2, Int(Double(height) * ratio) & ~1)
-            limit -= 8
-        } while ((config.width + 15) / 16) * ((config.height + 15) / 16) > 3600
+        let frame = BridgeMirrorEncoder.Profile.full.size(width, height)
+        config.width = sound ? 16 : frame.width
+        config.height = sound ? 16 : frame.height
         return config
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        DispatchQueue.main.async { [failure] in failure(error.localizedDescription) }
+        let message = error.localizedDescription
+        DispatchQueue.main.async { [failure] in failure(message) }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         do {
-            try consume(sample, of: type)
+            try consumeOnQueue(sample, of: type)
         } catch {
-            DispatchQueue.main.async { [failure] in failure(error.localizedDescription) }
+            let message = error.localizedDescription
+            DispatchQueue.main.async { [failure] in failure(message) }
         }
     }
 
@@ -465,8 +477,15 @@ final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    /// The sample queue delivers each stream serially so partial PCM blocks keep their order.
+    /// Synchronously enter the sample queue for synthetic callers. Stream
+    /// callbacks already run on the queue and call consumeOnQueue directly.
     func consume(_ sample: CMSampleBuffer, of type: SCStreamOutputType) throws {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        try queue.sync { try consumeOnQueue(sample, of: type) }
+    }
+
+    private func consumeOnQueue(_ sample: CMSampleBuffer, of type: SCStreamOutputType) throws {
+        dispatchPrecondition(condition: .onQueue(queue))
         guard let link else { return }
         if sound, type == .audio {
             guard !sendingTone else { return }
@@ -502,26 +521,45 @@ final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// A completely static desktop may not trigger a new SCStream sample.
     /// Reuse the last captured buffer on codec switches and visibility changes.
-    func setMirrorVideo(_ generation: UInt32) {
+    func setMirrorVideo(_ generation: UInt32?, profile: BridgeMirrorEncoder.Profile = .full) {
         guard !sound else { return }
         queue.async { [weak self] in
-            guard let self, let link = self.link else { return }
+            guard let self else { return }
             self.mirrorGeneration = generation
-            self.encoder = generation == 0 ? nil : BridgeMirrorEncoder()
-            self.needsKey = true
-            guard let frame = self.lastScreen else { return }
-            do { try self.sendScreen(frame, to: link) }
-            catch { DispatchQueue.main.async { [failure = self.failure] in failure(error.localizedDescription) } }
+            self.encoder = (generation ?? 0) > 0 ? BridgeMirrorEncoder(profile: profile) : nil
+            self.screenChanged = false
+            if generation != nil { self.resendScreen() }
+        }
+    }
+
+    private func resendScreen() {
+        guard let frame = lastScreen, let link else { return }
+        do { try sendScreen(frame, to: link) }
+        catch {
+            let message = error.localizedDescription
+            DispatchQueue.main.async { [failure] in failure(message) }
         }
     }
 
     private func sendScreen(_ frame: CVPixelBuffer, to link: BridgeLink) throws {
+        guard let mirrorGeneration else { return }
+        // A final cursor or text change may be followed only by idle samples.
+        // Flush the newest raw picture as soon as the current write completes.
+        if writingVideo { screenChanged = true; return }
         if mirrorGeneration != 0 {
             guard let encoder else { return }  // Await the JPEG fallback request.
             do {
-                let unit = try encoder.encode(frame, forceKey: needsKey)
+                let unit = try encoder.encode(frame, forceKey: false)
                 let prefix = String(mirrorGeneration) + (unit.key ? ":1:" : ":2:")
-                needsKey = !link.enqueue("mirrorVideo", value: prefix + unit.data.base64EncodedString())
+                writingVideo = true
+                link.writeMirrorVideo(prefix + unit.data.base64EncodedString(), thenOn: queue) { [weak self] in
+                    guard let self else { return }
+                    self.writingVideo = false
+                    if self.screenChanged {
+                        self.screenChanged = false
+                        self.resendScreen()
+                    }
+                }
             } catch {
                 self.encoder = nil
                 link.send("mirrorError", value: String(mirrorGeneration))

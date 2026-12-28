@@ -3,10 +3,41 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-/// Owned by the serial screen capture queue. After skipping an encoded frame,
-/// request a key frame before resuming the ordered stream.
+/// Owned by the serial screen capture queue. A new profile starts with an
+/// independent frame. The source and requested frame cadence stay unchanged.
 final class BridgeMirrorEncoder {
+    enum Profile: Int, Decodable, CaseIterable {
+        case full, medium, small, minimum
+
+        private var target: (edge: Int, bitrate: Int) {
+            switch self {
+            case .full:    (1280, 2_700_000)
+            case .medium:  (720, 1_500_000)
+            case .small:   (480, 780_000)
+            case .minimum: (320, 410_000)
+            }
+        }
+
+        var bitrate: Int { target.bitrate }
+
+        // Level 3.1 allows up to 3,600 padded 16×16 blocks at 30 Hz.
+        func size(_ width: Int, _ height: Int) -> (width: Int, height: Int) {
+            let longest = Double(max(1, width, height))
+            var limit = min(Double(target.edge), longest)
+            while true {
+                let ratio = limit / longest
+                let w = max(2, Int(Double(width) * ratio) & ~1)
+                let h = max(2, Int(Double(height) * ratio) & ~1)
+                if ((w + 15) / 16) * ((h + 15) / 16) <= 3600 { return (w, h) }
+                limit -= 8
+            }
+        }
+    }
+
+    private let profile: Profile
     private var stream: Stream?
+
+    init(profile: Profile = .full) { self.profile = profile }
 
     func reset() { stream = nil }
 
@@ -21,7 +52,7 @@ final class BridgeMirrorEncoder {
                   ((width + 15) / 16) * ((height + 15) / 16) <= 3600 else { throw Failure.input }
             if stream?.width != width || stream?.height != height {
                 reset()
-                stream = try Stream(width, height)
+                stream = try Stream(width, height, profile)
             }
             guard let stream else { throw Failure.dropped }
             return try stream.encode(buffer, forceKey: forceKey)
@@ -42,7 +73,7 @@ final class BridgeMirrorEncoder {
         private var frame: Int64 = 0
         private var recentSizes: [Int] = []
 
-        init(_ width: Int, _ height: Int) throws {
+        init(_ width: Int, _ height: Int, _ profile: Profile) throws {
             self.width = width
             self.height = height
             let attributes = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary
@@ -51,7 +82,10 @@ final class BridgeMirrorEncoder {
             // without B frames. Check the actual low-latency SPS before sending
             // and let the bridge use JPEG if constrained baseline is unavailable.
             let specification = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
-            let status = VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
+            // VideoToolbox scales the input during pixel transfer. Avoid an
+            // extra capture stream or a CPU resize of every picture.
+            let size = profile.size(width, height)
+            let status = VTCompressionSessionCreate(allocator: nil, width: Int32(size.width), height: Int32(size.height),
                 codecType: kCMVideoCodecType_H264, encoderSpecification: specification,
                 imageBufferAttributes: attributes, compressedDataAllocator: nil, outputCallback: nil,
                 refcon: nil, compressionSessionOut: &encoder)
@@ -62,7 +96,7 @@ final class BridgeMirrorEncoder {
                 kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel,
                 kVTCompressionPropertyKey_AllowFrameReordering: false,
                 kVTCompressionPropertyKey_ExpectedFrameRate: 30,
-                kVTCompressionPropertyKey_AverageBitRate: 2_700_000,
+                kVTCompressionPropertyKey_AverageBitRate: profile.bitrate,
                 kVTCompressionPropertyKey_DataRateLimits: [675_000, 1], // bytes per second
                 kVTCompressionPropertyKey_MaxKeyFrameInterval: 300
             ]

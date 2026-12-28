@@ -11,6 +11,7 @@ use eframe::egui::{
     TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use quant::engine::{self, Job, Result};
+use quant::mega::shared_formats;
 use quant::system;
 use quant::workshop;
 use serde::{Deserialize, Serialize};
@@ -1930,7 +1931,18 @@ impl LinuxApp {
             .get(&t.id)
             .cloned()
             .unwrap_or_else(|| t.opt.clone().unwrap_or_default());
-        if t.id == "paper" {
+        let fmts = if t.id == "mega" { shared_formats(&self.form.files) } else { "" };
+        let mixed = t.id == "mega" && fmts.is_empty();
+        if mixed {
+            ui.colored_label(
+                RED,
+                tr(
+                    en,
+                    "Tyhle soubory nemají společnou akci. Vyber každý druh zvlášť.",
+                    "These files have no action in common. Select each kind separately.",
+                ),
+            );
+        } else if t.id == "paper" {
             let ext = self.form.files.first().and_then(|p| p.extension());
             let ext = ext.unwrap_or_default().to_string_lossy().to_lowercase();
             let options = quant::document::options(&ext, en);
@@ -1948,15 +1960,6 @@ impl LinuxApp {
                     }
                 });
         } else if multi {
-            let ext = self
-                .form
-                .files
-                .first()
-                .and_then(|p| p.extension())
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase();
-            let fmts = mega_formats(&ext);
             if !fmts.split_whitespace().any(|f| f == option) {
                 option = fmts.split_whitespace().next().unwrap_or("mp4").to_owned();
             }
@@ -2009,7 +2012,7 @@ impl LinuxApp {
         self.p.options.insert(t.id.clone(), option.clone());
         Self::hint(ui, t);
         ui.add_space(10.);
-        let ready = !self.busy && !self.form.files.is_empty();
+        let ready = !self.busy && !self.form.files.is_empty() && !mixed;
         let action = t.action.as_deref().unwrap_or(tr(en, "Převést", "Convert"));
         if ui.horizontal(|ui| ui
             .add_enabled(ready, Button::new(RichText::new(action).color(BG).family(bold_family())).fill(ACCENT))).inner
@@ -3052,19 +3055,6 @@ fn output_text(ui: &mut Ui, s: &str) {
         });
 }
 
-fn mega_formats(ext: &str) -> &'static str {
-    let has = |list: &str| list.split_whitespace().any(|x| x == ext);
-    if has("png jpg jpeg webp bmp tiff tif ico avif tga ppm pgm pbm jfif jpe apng") {
-        "png jpg webp bmp tiff ico avif tga ppm pdf"
-    } else if has("mp3 wav flac m4a aac opus ogg aiff aif wma ac3 caf mp2 oga amr ape alac mka") {
-        "mp3 wav flac m4a aac opus ogg aiff wma ac3 caf"
-    } else if has("srt vtt ass ssa") {
-        "srt vtt ass"
-    } else {
-        "mp4 mkv mov webm avi m4v ts flv ogv gif mp3 wav flac m4a aac opus ogg aiff wma ac3 caf png jpg webp bmp tiff ico avif tga ppm pdf srt vtt ass"
-    }
-}
-
 fn clock_ui(ui: &mut Ui, c: &mut Clock, count: bool, en: bool) {
     let running = c.since.is_some();
     if c.mins == 0 {
@@ -3694,8 +3684,9 @@ mod tests {
         assert_eq!(rgb("rgb(1, 2, 3)"), Some([1, 2, 3]));
         assert!(rgb("nope").is_none());
         assert_eq!(lum([255, 255, 255]), 1.0);
-        assert!(mega_formats("mp4").starts_with("mp4"));
-        assert!(mega_formats("png").starts_with("png"));
+        assert!(shared_formats(&["a.mp4".into()]).starts_with("mp4"));
+        assert!(shared_formats(&["a.png".into(), "b.MOV".into()]).starts_with("png"));
+        assert!(shared_formats(&["a.png".into(), "b.mp3".into()]).is_empty());
         assert_eq!(size_label(1500), "1.5 KB");
     }
 

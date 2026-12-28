@@ -121,6 +121,21 @@ const H: usize = 1024;
 const T: usize = 512;
 const CONTEXT: usize = 16;
 const BLOCK: usize = (T - 2 * CONTEXT) * H;
+// Reuse four hops (93 ms) of the model's existing right context. The
+// three-track median filter still needs six future frames at the far end.
+const CROSSFADE_HOPS: usize = 4;
+const _: () = assert!(CROSSFADE_HOPS + 6 <= CONTEXT);
+
+// The two predictions describe the same stereo samples with different
+// surrounding context. Blend before calculating any complementary tracks.
+fn join_block(track: &mut Vec<f32>, previous: &mut Vec<f32>, frames: usize) {
+    let span = (previous.len() / 2).saturating_sub(1).max(1) as f32;
+    for (i, (&old, new)) in previous.iter().zip(track.iter_mut()).enumerate() {
+        let weight = (i / 2) as f32 / span;
+        *new = old * (1. - weight) + *new * weight;
+    }
+    *previous = track.split_off(2 * frames);
+}
 
 // Keep complementary estimates in the same 24-bit domain as the FLAC
 // encoder. Independent clipping or rounding would change their sum.
@@ -174,9 +189,11 @@ fn render(dir: &Path, model: &Path, three: bool, cancel: &AtomicBool) -> Result<
         .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos())
         .collect();
     let mut bins = vec![Complex32::default(); N];
+    let mut tails = vec![Vec::new(); files.len() - 1];
     for start in (0..samples).step_by(BLOCK) {
         check(cancel)?;
         let count = BLOCK.min(samples - start);
+        let rendered = count + (samples - start - count).min(CROSSFADE_HOPS * H);
         let mut bytes = vec![0u8; (T * H + N) * 8];
         let offset = start.saturating_sub(CONTEXT * H);
         let pad = (CONTEXT * H).saturating_sub(start) * 8;
@@ -207,9 +224,9 @@ fn render(dir: &Path, model: &Path, three: bool, cancel: &AtomicBool) -> Result<
         let a = predict(&mut voice, &mag)?;
         check(cancel)?;
         let b = predict(&mut backing, &mag)?;
-        let mut tracks = vec![vec![0f32; 2 * count]; files.len()];
+        let mut tracks = vec![vec![0f32; 2 * rendered]; files.len()];
         for ch in 0..2 {
-            for t in CONTEXT - 3..CONTEXT + count.div_ceil(H) {
+            for t in CONTEXT - 3..CONTEXT + rendered.div_ceil(H) {
                 check(cancel)?;
                 transform(ch, t, &mut bins);
                 let mut music = vec![Complex32::default(); N];
@@ -246,7 +263,7 @@ fn render(dir: &Path, model: &Path, three: bool, cancel: &AtomicBool) -> Result<
                 }
                 for i in 0..N {
                     let p = t * H + i;
-                    if p < CONTEXT * H || p >= CONTEXT * H + count {
+                    if p < CONTEXT * H || p >= CONTEXT * H + rendered {
                         continue;
                     }
                     let j = (p - CONTEXT * H) * 2 + ch;
@@ -257,6 +274,9 @@ fn render(dir: &Path, model: &Path, three: bool, cancel: &AtomicBool) -> Result<
                     }
                 }
             }
+        }
+        for (track, tail) in tracks.iter_mut().zip(&mut tails) {
+            join_block(track, tail, count);
         }
         for i in 0..count * 2 {
             let total = pcm24(pcm[2 * CONTEXT * H + i]);
@@ -271,7 +291,11 @@ fn render(dir: &Path, model: &Path, three: bool, cancel: &AtomicBool) -> Result<
             }
         }
         for (file, track) in files.iter_mut().zip(tracks) {
-            let data: Vec<u8> = track.into_iter().flat_map(f32::to_le_bytes).collect();
+            let data: Vec<u8> = track
+                .into_iter()
+                .take(2 * count)
+                .flat_map(f32::to_le_bytes)
+                .collect();
             file.write_all(&data).map_err(err)?;
         }
     }
@@ -285,13 +309,15 @@ pub fn separate(
     cancel: &AtomicBool,
 ) -> Result<Vec<PathBuf>> {
     let dest = output.join("Audio");
-    fs::create_dir_all(&dest).map_err(err)?;
-    let tmp = tempfile::tempdir_in(&dest).map_err(err)?;
+    crate::engine::prepare_category(&dest)?;
+    let tmp = crate::engine::workdir_in(&dest)?;
     let dir = tmp.path();
     let model = models(cache, cancel)?;
     let mut decode = Command::new(tool("ffmpeg.exe"));
     decode
-        .args(["-v", "error", "-protocol_whitelist", "file,pipe", "-i"])
+        .args(["-v", "error", "-protocol_whitelist", "file,pipe"])
+        .args(crate::engine::media_input_options(src))
+        .arg("-i")
         .arg(src)
         .args(["-map", "0:a:0", "-ar", "44100", "-ac", "2", "-f", "f32le"])
         .arg(dir.join("input.f32"));
@@ -321,6 +347,24 @@ pub fn separate(
     }
     check(cancel)?;
     files.iter().map(|f| publish(f, &dest)).collect()
+}
+
+#[test]
+fn split_block_continuity() {
+    let mut tail = Vec::new();
+    let mut first = vec![5., 6., 1., -1., 3., -2., 4., -3.];
+    join_block(&mut first, &mut tail, 1);
+    assert_eq!(first, [5., 6.]);
+    assert_eq!(tail, [1., -1., 3., -2., 4., -3.]);
+    let mut next = vec![0., 0., 1., 1., 2., 2., 7., 8.];
+    join_block(&mut next, &mut tail, 4);
+    assert_eq!(next, [1., -1., 2., -0.5, 2., 2., 7., 8.]);
+    assert!(tail.is_empty());
+
+    // A one-frame final block must keep the preceding context and no padding.
+    let mut final_pair = vec![0., 0.];
+    join_block(&mut final_pair, &mut vec![1., -1.], 1);
+    assert_eq!(final_pair, [1., -1.]);
 }
 
 #[test]

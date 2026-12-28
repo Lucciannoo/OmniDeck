@@ -68,10 +68,16 @@ fn focal(frame: &[u8], prev: &[u8], last: f64) -> f64 {
         last + ((target - last) * 0.55).clamp(-0.15, 0.15)
     }
 }
+// Use the same non-cover stream in motion analysis and the final pass.
+// Automatic selection can favor a larger angle marked as the default.
+const PRIMARY_VIDEO: &str = "0:V:0";
+
 fn track(src: &Path, dir: &Path, cancel: &AtomicBool) -> Result<bool> {
     let raw = dir.join("analysis.gray");
     let mut c = ff(src, dir);
     c.args([
+        "-map",
+        PRIMARY_VIDEO,
         "-an",
         "-vf",
         "fps=2,scale=96:54,format=gray",
@@ -115,14 +121,15 @@ pub(crate) fn video(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> R
     if job.kind == "reframe" {
         let pan = job.option == "auto" && track(src, dir, cancel)?;
         let prefix = if pan { "sendcmd=f=pan.txt," } else { "" };
-        let vf = format!(
-            "{}crop@follow=w='trunc(min(iw,ih*9/16)/2)*2':h='trunc(min(ih,iw*16/9)/2)*2',scale=1080:1920:flags=bicubic,setsar=1",
-            prefix
-        );
+        #[cfg(target_os = "macos")]
+        let crop = crate::extras::geometry("vcrop", "tall")?;
+        #[cfg(not(target_os = "macos"))]
+        let crop = "crop@follow=w='trunc(min(iw,ih*9/16)/2)*2':h='trunc(min(ih,iw*16/9)/2)*2'";
+        let vf = format!("{prefix}{crop},scale=1080:1920:flags=bicubic,setsar=1");
         let mut c = ff(src, dir);
         c.args([
             "-map",
-            "0:v:0",
+            PRIMARY_VIDEO,
             "-map",
             "0:a:0?",
             "-vf",
@@ -143,7 +150,10 @@ pub(crate) fn video(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> R
             "+faststart",
         ]);
         #[cfg(target_os = "macos")]
-        crate::engine::preserve_vfr(&mut c, src, dir, cancel)?;
+        {
+            c.args(crate::engine::OMIT_SOURCE_TAGS);
+            crate::engine::mac_media::preserve_vfr(&mut c, src, dir, cancel)?;
+        }
         c.arg(&file);
         run(c, dir, cancel)?;
         return Ok(file);
@@ -185,7 +195,7 @@ pub(crate) fn video(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> R
             let mut c = ff(src, dir);
             c.args([
                 "-map",
-                "0:v:0",
+                PRIMARY_VIDEO,
                 "-vf",
                 &vf,
                 "-c:v",
@@ -203,7 +213,7 @@ pub(crate) fn video(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> R
             ]);
             // Both rate-control passes must use the same frame ordering.
             #[cfg(target_os = "macos")]
-            crate::engine::preserve_vfr(&mut c, src, dir, cancel)?;
+            crate::engine::mac_media::preserve_vfr(&mut c, src, dir, cancel)?;
             if pass == "1" {
                 c.args(["-an", "-f", "null", "-"]);
             } else {
@@ -219,6 +229,8 @@ pub(crate) fn video(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> R
                         &format!("{sound:.0}"),
                     ]);
                 }
+                #[cfg(target_os = "macos")]
+                c.args(crate::engine::OMIT_SOURCE_TAGS);
                 c.args(["-movflags", "+faststart"]).arg(&file);
             }
             run(c, dir, cancel)?;

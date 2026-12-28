@@ -1,9 +1,8 @@
-import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
 import ImageIO
 import PDFKit
-import Quartz
-@preconcurrency import Vision
+import Vision
 import CoreText
 import CoreImage
 
@@ -21,10 +20,14 @@ enum PaperAction: String, CaseIterable {
     static let office = wordTypes.keys.sorted() + needsOffice
     static let types: [UTType] = [.pdf, .image] + office.compactMap { UTType(filenameExtension: $0) }
 
+    static func isImage(_ file: URL) -> Bool {
+        UTType(filenameExtension: file.pathExtension.lowercased())?.conforms(to: .image) == true
+    }
+
     static func accepts(_ file: URL) -> Bool {
         let ext = file.pathExtension.lowercased()
         return file.isFileURL && !file.hasDirectoryPath && (ext == "pdf" || office.contains(ext)
-            || UTType(filenameExtension: ext)?.conforms(to: .image) == true)
+            || isImage(file))
     }
 
     static func available(_ files: [URL]) -> [Self] {
@@ -43,11 +46,11 @@ enum PaperAction: String, CaseIterable {
 
     var hint: String {
         switch self {
-        case .convert: "Create a separate PDF for each file. Images are limited to 6,000 pixels on the long side. Animations use the first frame."
-        case .pages: "Save each page as an image, 2,400 pixels on the long side. Each PDF gets its own folder."
-        case .text: "Save a text file for each document. QUANT uses embedded text when available and reads scans with Apple Vision."
-        case .compress: "Reduce image resolution and quality for screen viewing. Only smaller copies are saved."
-        case .merge: "Choose at least two files and use the arrows to set their order. Merging can remove accessibility tags."
+        case .convert: String(localized: "Create PDFs from images or documents. Images are limited to 6,000 pixels on the long side. Animations use the first frame.")
+        case .pages: String(localized: "Save each page as an image, 2,400 pixels on the long side. Each PDF gets its own folder.")
+        case .text: String(localized: "Automatic uses selectable text on each page and reads scans with Apple Vision. If only a header or footer is selectable, choose OCR on every page.")
+        case .compress: String(localized: "Reduce image resolution and quality for screen viewing. Only smaller copies are saved.")
+        case .merge: String(localized: "Use the arrows to set the order. Check links after merging. Page zoom can change and accessibility tags can be lost.")
         }
     }
 
@@ -63,9 +66,16 @@ enum PaperAction: String, CaseIterable {
     }
 }
 
-struct PaperPanel: View {
-    let id: String
-    private enum ReadingMode: String {
+struct PaperOptions: Equatable, Sendable {
+    enum PageSize: String, CaseIterable, Sendable {
+        case a4 = "A4", letter = "Letter", image = "Match image"
+    }
+
+    enum Orientation: String, CaseIterable, Sendable {
+        case auto = "Auto", portrait = "Portrait", landscape = "Landscape"
+    }
+
+    enum ReadingMode: String, Sendable {
         case automatic = "Automatic"
         case ocr = "OCR on every page"
         case table = "Table rows (OCR)"
@@ -73,217 +83,34 @@ struct PaperPanel: View {
         var hint: String {
             switch self {
             case .automatic: PaperAction.text.hint
-            case .ocr: "Read the entire page with Apple Vision, including images alongside selectable text."
-            case .table: "Read each scan from left to right with Apple Vision. Entries on a row are separated by tabs. Check for missing or merged cells."
+            case .ocr: String(localized: "Read the entire page with Apple Vision, including images alongside selectable text.")
+            case .table: String(localized: "Read each scan from left to right with Apple Vision. Entries on a row are separated by tabs. Check for missing or merged cells.")
             }
         }
     }
 
-    @State private var files = [URL]()
-    @State private var expanded = false
-    @State private var action: PaperAction = .convert
-    @State private var jpeg = false
-    @State private var reading: ReadingMode = .automatic
-    @State private var readOnlyForms = false
-    @State private var job: Task<Void, Never>?
-    @State private var status = ""
-    @State private var errors = [String]()
-    @State private var outputs = [URL]()
-    @State private var targeted = false
+    var jpeg = false
+    var reading = ReadingMode.automatic
+    var readOnlyForms = false
+    var pageSize = PageSize.a4
+    var orientation = Orientation.auto
+    var combineImages = false
+    var dpi = 150
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Button {
-                            Q.pickFiles(PaperAction.types, multiple: true) { add($0) }
-                        } label: {
-                            Label(files.isEmpty ? "Choose files…" : "Add files…", systemImage: "plus")
-                        }
-                        if !files.isEmpty {
-                            Text("\(files.count) selected").foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Clear") { replaceFiles([]) }
-                        }
-                    }
-                    if files.isEmpty {
-                        Text("Drop PDFs, images, Word, Excel, PowerPoint or OpenDocument files here.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(files.prefix(expanded ? files.count : 5), id: \.self) { file in
-                            sourceRow(file)
-                        }
-                        if files.count > 5 {
-                            Button(expanded ? "Show fewer" : "Show all \(files.count) files") { expanded.toggle() }
-                                .buttonStyle(.link)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-            }
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(targeted ? Color.accentColor : .clear, lineWidth: 2))
-            .dropDestination(for: URL.self) { urls, _ in
-                guard job == nil else { return false }
-                add(urls)
-                return urls.contains(where: PaperAction.accepts)
-            } isTargeted: { targeted = $0 }
-            .disabled(job != nil)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Picker("Action", selection: $action) {
-                    ForEach(PaperAction.available(files), id: \.self) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .onChange(of: action) {
-                    readOnlyForms = false
-                    resetResults()
-                }
-                if action == .pages {
-                    Picker("Format", selection: $jpeg) {
-                        Text("PNG").tag(false)
-                        Text("JPEG").tag(true)
-                    }
-                    .pickerStyle(.segmented).frame(maxWidth: 240)
-                }
-                if action == .text {
-                    Picker("Reading mode", selection: $reading) {
-                        Text(ReadingMode.automatic.rawValue).tag(ReadingMode.automatic)
-                        if files.contains(where: { $0.pathExtension.lowercased() == "pdf" }) {
-                            Text(ReadingMode.ocr.rawValue).tag(ReadingMode.ocr)
-                        }
-                        Text(ReadingMode.table.rawValue).tag(ReadingMode.table)
-                    }
-                }
-                if action == .merge && files.contains(where: { $0.pathExtension.lowercased() == "pdf" }) {
-                    Toggle("Make PDF forms read-only", isOn: $readOnlyForms)
-                    if readOnlyForms {
-                        Text("Fields and annotations in form documents become permanent in the merged copy.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Text(action == .text ? reading.hint : action.hint)
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if files.contains(where: { PaperAction.office.contains($0.pathExtension.lowercased()) }),
-                   Q.executable("soffice") == nil {
-                    if files.contains(where: { PaperAction.needsOffice.contains($0.pathExtension.lowercased()) }) {
-                        Label("Spreadsheets and presentations require LibreOffice in Applications.",
-                              systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    }
-                    if files.contains(where: { PaperAction.wordTypes[$0.pathExtension.lowercased()] != nil }) {
-                        Label("Word, RTF and ODT use a simple text layout. Install LibreOffice for pictures, tables and complex formatting.",
-                              systemImage: "info.circle").foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .disabled(job != nil)
-
-            HStack(spacing: 12) {
-                if let job {
-                    ProgressView().controlSize(.small)
-                    Text(status).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Cancel") {
-                        status = "Cancelling…"
-                        job.cancel()
-                    }.disabled(job.isCancelled)
-                } else {
-                    Button(action.rawValue) { start() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(files.isEmpty || (action == .merge && files.count < 2))
-                    if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
-                }
-            }
-            ForEach(errors.indices, id: \.self) { index in
-                Label(errors[index], systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange).textSelection(.enabled)
-            }
-            ForEach(outputs, id: \.self) { url in ResultFile(url: url) }
+    /// Dimensions are in PDF points. Match image uses one point per source
+    /// pixel, up to the PDF 1.4 page-size limit.
+    func sheet(for image: CGSize) -> CGSize {
+        let portrait: CGSize
+        switch pageSize {
+        case .a4: portrait = CGSize(width: 595, height: 842)
+        case .letter: portrait = CGSize(width: 612, height: 792)
+        case .image:
+            let scale = min(1, 14400 / max(image.width, image.height))
+            portrait = CGSize(width: min(image.width, image.height) * scale,
+                              height: max(image.width, image.height) * scale)
         }
-        .onChange(of: [jpeg, readOnlyForms]) { resetResults() }
-        .onChange(of: reading) { resetResults() }
-        .onDisappear { job?.cancel() }
-    }
-
-    private func sourceRow(_ file: URL) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "doc").foregroundStyle(.secondary)
-            Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle).help(file.path)
-            Spacer(minLength: 4)
-            if action == .merge, let i = files.firstIndex(of: file) {
-                Button { move(i, by: -1) } label: { Image(systemName: "chevron.up") }
-                    .disabled(i == 0).accessibilityLabel("Move \(file.lastPathComponent) up")
-                Button { move(i, by: 1) } label: { Image(systemName: "chevron.down") }
-                    .disabled(i + 1 == files.count).accessibilityLabel("Move \(file.lastPathComponent) down")
-            }
-            Button { replaceFiles(files.filter { $0 != file }) } label: { Image(systemName: "xmark.circle") }
-                .accessibilityLabel("Remove \(file.lastPathComponent)")
-        }
-        .buttonStyle(.borderless)
-    }
-
-    private func move(_ index: Int, by offset: Int) {
-        guard files.indices.contains(index), files.indices.contains(index + offset) else { return }
-        files.swapAt(index, index + offset)
-        resetResults()
-    }
-
-    private func resetResults() {
-        outputs.removeAll()
-        errors.removeAll()
-        status = ""
-    }
-
-    private func add(_ urls: [URL]) {
-        guard job == nil, !urls.isEmpty else { return }
-        var seen = Set(files)
-        let accepted = urls.filter { PaperAction.accepts($0) && seen.insert($0).inserted }
-        if !accepted.isEmpty { replaceFiles(files + accepted) }
-        if urls.contains(where: { !PaperAction.accepts($0) }) {
-            errors.append("Skipped unsupported items. Choose documents or images.")
-        }
-    }
-
-    private func replaceFiles(_ newFiles: [URL]) {
-        resetResults()
-        readOnlyForms = false
-        files = newFiles
-        if reading == .ocr && !files.contains(where: { $0.pathExtension.lowercased() == "pdf" }) {
-            reading = .automatic
-        }
-        if files.count <= 5 { expanded = false }
-        let choices = PaperAction.available(files)
-        if files.isEmpty || !choices.contains(action) { action = choices.first ?? .convert }
-    }
-
-    private func start() {
-        guard job == nil, !files.isEmpty else { return }
-        resetResults()
-        let batches = action == .merge ? [files] : files.map { [$0] }
-        let engine = PaperEngine()
-        job = Task {
-            defer { job = nil }
-            for (index, batch) in batches.enumerated() {
-                guard let first = batch.first, !Task.isCancelled else { break }
-                let prefix = batches.count > 1 ? "\(index + 1) of \(batches.count) · " : ""
-                status = prefix + first.lastPathComponent
-                do {
-                    let result = try await engine.export(batch, action: action, jpeg: jpeg, forceOCR: reading == .ocr,
-                                                         readOnlyForms: readOnlyForms, tableRows: reading == .table) {
-                        if !Task.isCancelled { status = prefix + $0 }
-                    }
-                    outputs.append(result)
-                } catch {
-                    if Task.isCancelled { break }
-                    let name = action == .merge ? "" : first.lastPathComponent + " — "
-                    errors.append(name + error.localizedDescription)
-                }
-            }
-            if Task.isCancelled { status = "Cancelled" }
-            else if batches.count > 1 { status = "\(outputs.count) of \(batches.count) saved" }
-            else if action != .compress || outputs.isEmpty { status = "" }
-        }
+        let landscape = orientation == .landscape || (orientation == .auto && image.width > image.height)
+        return landscape ? CGSize(width: portrait.height, height: portrait.width) : portrait
     }
 }
 
@@ -293,149 +120,96 @@ actor PaperEngine {
     private let fm = FileManager.default
 
     /// A failed or cancelled job never publishes an incomplete PDF or partial folder of pages.
-    func export(_ files: [URL], action: PaperAction, jpeg: Bool = false, forceOCR: Bool = false,
-                readOnlyForms: Bool = false, tableRows: Bool = false, progress: Progress = { _ in }) async throws -> URL {
+    func export(_ files: [URL], action: PaperAction, options: PaperOptions = PaperOptions(),
+                progress: Progress = { _ in }) async throws -> URL {
         try Task.checkCancellation()
+        let combinedImages = action == .convert && options.combineImages && files.allSatisfy(PaperAction.isImage)
         guard let first = files.first, files.allSatisfy(PaperAction.accepts),
-              PaperAction.available(files).contains(action), action == .merge ? files.count > 1 : files.count == 1 else {
+              PaperAction.available(files).contains(action),
+              action == .merge ? files.count > 1 : (files.count == 1 || combinedImages) else {
             throw QError("Choose files that support this action.")
         }
         let destination = try action.destination(for: first)
-        let stage = destination.deletingLastPathComponent().appendingPathComponent(".paper-" + UUID().uuidString)
-        try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: stage) }
-        let result = stage.appendingPathComponent("result.pdf")
+        let transaction = try QExportStage(in: destination.deletingLastPathComponent())
+        let stage = transaction.workspace
         let finished: URL
         var savings: String?
         switch action {
         case .convert:
-            finished = try await convert(first, in: stage)
+            if combinedImages {
+                finished = try imagePDF(files, in: stage, options: options)
+            } else {
+                finished = try await convert(first, in: stage, options: options)
+            }
         case .merge:
-            var merged = PDFDocument()
-            var hasInteractiveForm = false
-            // Quartz can leave zero-offset cross-reference entries when writing
-            // imported Office resources. Its linearizer reindexes those objects.
-            var linearize = files.contains { PaperAction.office.contains($0.pathExtension.lowercased()) }
-                && Q.executable("soffice") != nil
+            var documents: [URL] = []
             for (index, input) in files.enumerated() {
                 try Task.checkCancellation()
-                await progress("\(index + 1) of \(files.count) · \(input.lastPathComponent)")
+                await progress(String(localized: "\(index + 1) of \(files.count) · \(input.lastPathComponent)"))
                 try Task.checkCancellation()
-                let url = input.pathExtension.lowercased() == "pdf" ? input : try await convert(input, in: stage, forMerge: true)
-                var document = try open(url)
-                if linearize, let catalog = document.documentRef?.catalog {
-                    // Reindexing pre-existing structure trees can redirect tag references.
-                    var tree: CGPDFDictionaryRef?
-                    if CGPDFDictionaryGetDictionary(catalog, "StructTreeRoot", &tree) { linearize = false }
-                }
-                if try inspectForRewrite(document, name: input.lastPathComponent) {
-                    if !readOnlyForms {
-                        // PDFKit copies widget appearances between documents, but the
-                        // AcroForm field tree belongs to the original document catalog.
-                        guard !hasInteractiveForm else {
-                            throw QError("To merge multiple forms, select “Make PDF forms read-only”.")
-                        }
-                        try insertPages(merged, into: document, at: 0)
-                        merged = document
-                        hasInteractiveForm = true
-                        continue
-                    }
-                    let copy = stage.appendingPathComponent("form-\(index).pdf")
-                    try write(document, to: copy, options: [.burnInAnnotationsOption: true])
-                    document = try open(copy)
-                    guard try !inspectForRewrite(document, name: input.lastPathComponent) else {
-                        throw QError("Could not create a read-only copy of \(input.lastPathComponent).")
-                    }
-                }
-                try insertPages(document, into: merged, at: merged.pageCount)
+                let url = input.pathExtension.lowercased() == "pdf" ? input : try await convert(input, in: stage, options: options, forMerge: true)
+                documents.append(url)
             }
-            let key = PDFDocumentWriteOption(rawValue: kCGPDFContextCreateLinearizedPDF as String)
-            try write(merged, to: result, options: linearize ? [key: true] : [:])
-            finished = result
-        case .compress:
-            let document = try open(first)
-            _ = try inspectForRewrite(document, name: first.lastPathComponent)
-            let filterURL = URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")
-            let options: [PDFDocumentWriteOption: Any]
-            if let filter = QuartzFilter(url: filterURL) {
-                options = [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter]
+            let result = stage.appendingPathComponent("result.pdf")
+            if let merged = try PaperPDF.merge(documents, forms: .deferToWorker, to: result) {
+                finished = merged
             } else {
-                options = [.saveImagesAsJPEGOption: true, .optimizeImagesForScreenOption: true]
+                finished = try await rewrite(.merge(documents, readOnlyForms: options.readOnlyForms), in: stage)
             }
-            try write(document, to: result, options: options)
+        case .compress:
+            guard (72...300).contains(options.dpi) else { throw QError("Invalid PDF image resolution.") }
+            finished = try await rewrite(.compress(first, dpi: options.dpi), in: stage)
             let size = try first.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            let reduced = try result.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            guard let size, let reduced, reduced < size else {
+            let reduced = try finished.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard let size, let reduced, reduced > 0, reduced < size else {
                 throw QError("Compression did not reduce the file size. No copy was saved.")
             }
             let originalSize = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
             let newSize = ByteCountFormatter.string(fromByteCount: Int64(reduced), countStyle: .file)
             let saved = ByteCountFormatter.string(fromByteCount: Int64(size - reduced), countStyle: .file)
-            savings = "\(originalSize) → \(newSize) · \(saved) saved"
-            finished = result
+            savings = String(localized: "\(originalSize) → \(newSize) · \(saved) saved")
         case .text, .pages:
-            finished = try await extract(first, in: stage, images: action == .pages, jpeg: jpeg,
-                                         forceOCR: forceOCR || tableRows, tableRows: tableRows, progress: progress)
+            finished = try await extract(first, in: stage, images: action == .pages, options: options, progress: progress)
         }
         try Task.checkCancellation()
-        try fm.moveItem(at: finished, to: destination)
+        _ = try transaction.publish(finished, to: destination)
         if let savings { await progress(savings) }
         return destination
     }
 
-    private func open(_ url: URL) throws -> PDFDocument {
-        guard let pdf = PDFDocument(url: url), !pdf.isLocked, pdf.pageCount > 0 else {
-            throw QError("Cannot open \(url.lastPathComponent). It may be locked, empty or damaged.")
-        }
-        guard pdf.allowsCopying else { throw QError("This PDF does not allow content to be copied.") }
-        return pdf
-    }
-
-    private func inspectForRewrite(_ pdf: PDFDocument, name: String) throws -> Bool {
-        guard !pdf.isEncrypted else { throw QError("Choose an unencrypted PDF for this action.") }
-        var hasFields = false
-        for i in 0..<pdf.pageCount {
-            try Task.checkCancellation()
-            guard let page = pdf.page(at: i) else { throw QError("Cannot read page \(i + 1) of \(name).") }
-            for annotation in page.annotations {
-                if annotation.widgetFieldType == .signature {
-                    throw QError("Rewriting \(name) could invalidate a signature.")
-                }
-                if annotation.type == "Widget" || annotation.type == PDFAnnotationSubtype.widget.rawValue {
-                    hasFields = true
-                }
-            }
-        }
-        return hasFields
-    }
-
-    private func insertPages(_ source: PDFDocument, into target: PDFDocument, at position: Int) throws {
-        for i in 0..<source.pageCount {
-            try Task.checkCancellation()
-            guard let page = source.page(at: i)?.copy() as? PDFPage else {
-                throw QError("Could not copy page \(i + 1).")
-            }
-            target.insert(page, at: position + i)
-        }
-    }
-
-    private func write(_ pdf: PDFDocument, to url: URL, options: [PDFDocumentWriteOption: Any] = [:]) throws {
+    /// One short-lived process per form merge or compression keeps Quartz objects out
+    /// of the app. A list of input paths travels through stdin, including for large batches.
+    private func rewrite(_ request: PaperPDF.Request, in stage: URL) async throws -> URL {
+        let data = try await Q.bytes("quant-mac-pdf", [stage.path], input: JSONEncoder().encode(request))
         try Task.checkCancellation()
-        guard pdf.pageCount > 0, pdf.write(to: url, withOptions: options),
-              PDFDocument(url: url)?.pageCount == pdf.pageCount else {
-            throw QError("Could not save all PDF pages. Check free disk space.")
+        guard let reply = try? JSONDecoder().decode(PaperPDF.Reply.self, from: data) else {
+            throw PaperPDF.Problem.write
+        }
+        switch reply {
+        case .failed(let issue): throw issue
+        case .saved(let id): return stage.appendingPathComponent(id.uuidString).appendingPathComponent("result.pdf")
         }
     }
 
-    private func convert(_ file: URL, in stage: URL, forMerge: Bool = false) async throws -> URL {
+    private func convert(_ file: URL, in stage: URL, options: PaperOptions, forMerge: Bool = false) async throws -> URL {
         let folder = stage.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: folder, withIntermediateDirectories: false)
         let ext = file.pathExtension.lowercased()
         if PaperAction.office.contains(ext) {
-            guard Q.executable("soffice") != nil else {
-                guard let type = PaperAction.wordTypes[ext] else {
-                    throw QError("Install LibreOffice in Applications to convert spreadsheets and presentations.")
+            let installed = Q.executable("soffice") != nil
+            if !installed && PaperAction.needsOffice.contains(ext) {
+                throw QError("Install LibreOffice in Applications to convert spreadsheets and presentations.")
+            }
+            // Both Office Open XML and packaged OpenDocument files are ZIPs.
+            // Avoid converting a mislabeled text file through format detection.
+            if ["docx", "xlsx", "pptx", "odt", "ods", "odp"].contains(ext) {
+                let handle = try FileHandle(forReadingFrom: file)
+                defer { try? handle.close() }
+                guard try handle.read(upToCount: 4) == Data([0x50, 0x4b, 0x03, 0x04]) else {
+                    throw QError("Could not read this file. It may be damaged or use an unsupported format.")
                 }
+            }
+            if !installed, let type = PaperAction.wordTypes[ext] {
                 return try simpleDocument(file, type: type, in: folder)
             }
             // An isolated profile prevents an open LibreOffice window from taking over the job.
@@ -463,29 +237,43 @@ actor PaperEngine {
             }
             return output
         }
+        return try imagePDF([file], in: folder, options: options)
+    }
+
+    /// Add each image and each TIFF frame in selection order to one PDF.
+    /// The caller publishes this private staging file only after validation.
+    private func imagePDF(_ files: [URL], in folder: URL, options: PaperOptions) throws -> URL {
         let output = folder.appendingPathComponent("image.pdf")
-        let source = try PaperImages(file)
         guard let context = CGContext(output as CFURL, mediaBox: nil, nil) else {
             throw QError("Could not create an image PDF.")
         }
-        for index in 0..<source.count {
+        var count = 0
+        for file in files {
             try Task.checkCancellation()
-            try autoreleasepool {
-                let (image, transform) = try source.pdfImage(index)
-                let original = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-                let oriented = original.applying(transform)
-                let scale = min(1, 842 / max(oriented.width, oriented.height))
-                var box = CGRect(x: 0, y: 0, width: oriented.width * scale, height: oriented.height * scale)
-                let bounds = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
-                context.beginPDFPage([kCGPDFContextMediaBox: bounds] as CFDictionary)
-                context.scaleBy(x: scale, y: scale)
-                context.concatenate(transform)
-                context.draw(image, in: original)
-                context.endPDFPage()
+            let source = try PaperImages(file)
+            for index in 0..<source.count {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let (image, transform) = try source.pdfImage(index)
+                    let original = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+                    let oriented = original.applying(transform)
+                    let sheet = options.sheet(for: source.dimensions(index) ?? oriented.size)
+                    let scale = min(sheet.width / oriented.width, sheet.height / oriented.height)
+                    let size = CGSize(width: oriented.width * scale, height: oriented.height * scale)
+                    var box = CGRect(origin: .zero, size: sheet)
+                    let bounds = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+                    context.beginPDFPage([kCGPDFContextMediaBox: bounds] as CFDictionary)
+                    context.translateBy(x: (box.width - size.width) / 2, y: (box.height - size.height) / 2)
+                    context.scaleBy(x: scale, y: scale)
+                    context.concatenate(transform)
+                    context.draw(image, in: original)
+                    context.endPDFPage()
+                    count += 1
+                }
             }
         }
         context.closePDF()
-        guard PDFDocument(url: output)?.pageCount == source.count else {
+        guard count > 0, PDFDocument(url: output)?.pageCount == count else {
             throw QError("Could not save all image pages.")
         }
         return output
@@ -557,48 +345,49 @@ actor PaperEngine {
         return output
     }
 
-    private func extract(_ file: URL, in folder: URL, images: Bool, jpeg: Bool,
-                         forceOCR: Bool, tableRows: Bool, progress: Progress) async throws -> URL {
+    private func extract(_ file: URL, in folder: URL, images: Bool, options: PaperOptions,
+                         progress: Progress) async throws -> URL {
         let output = folder.appendingPathComponent(images ? "pages" : "text.txt")
         if images { try fm.createDirectory(at: output, withIntermediateDirectories: false) }
-        let document = file.pathExtension.lowercased() == "pdf" ? try open(file) : nil
+        let document = file.pathExtension.lowercased() == "pdf" ? try PaperPDF.open(file) : nil
         let source = document == nil ? try PaperImages(file) : nil
         let count = document?.pageCount ?? source?.count ?? 0
         var pages = [String]()
         for index in 0..<count {
             try Task.checkCancellation()
-            await progress("Page \(index + 1) of \(count) · \(file.lastPathComponent)")
+            await progress(String(localized: "Page \(index + 1) of \(count) · \(file.lastPathComponent)"))
             try Task.checkCancellation()
             let scan: CGImage? = try autoreleasepool {
                 let image: CGImage
                 if let source {
                     image = try source.image(index, limit: 3000)
                 } else if let page = document?.page(at: index) {
-                    if !images, !forceOCR, let text = page.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    if !images, options.reading == .automatic, let text = page.string?.trimmingCharacters(in: .whitespacesAndNewlines),
                        !text.isEmpty {
                         pages.append(text)
                         return nil
                     }
-                    image = try render(page)
+                    image = try Self.render(page)
                 } else {
                     throw QError("Could not read page \(index + 1).")
                 }
                 if images {
+                    let jpeg = options.jpeg
                     let number = String(format: "%0*d", String(count).count, index + 1)
                     let url = output.appendingPathComponent("page-" + number + (jpeg ? ".jpg" : ".png"))
                     let type = jpeg ? UTType.jpeg : .png
                     guard let writer = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
                         throw QError("Could not create a page image.")
                     }
-                    let options: [CFString: Any] = jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.92] : [:]
-                    CGImageDestinationAddImage(writer, image, options as CFDictionary)
+                    let attributes: [CFString: Any] = jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.92] : [:]
+                    CGImageDestinationAddImage(writer, image, attributes as CFDictionary)
                     guard CGImageDestinationFinalize(writer) else { throw QError("Could not save page \(index + 1).") }
                 } else {
                     return image
                 }
                 return nil
             }
-            if let scan { pages.append(try await recognize(scan, tableRows: tableRows)) }
+            if let scan { pages.append(try await recognize(scan, tableRows: options.reading == .table)) }
         }
         if !images {
             guard pages.contains(where: { !$0.isEmpty }) else { throw QError("No readable text was found.") }
@@ -608,51 +397,14 @@ actor PaperEngine {
         return output
     }
 
-    // Vision may finish loading its model long after cancel() returns. Keep that
-    // work serial and separate from the task owning the staging directory.
-    private static let recognitionQueue: OperationQueue = {
-        let queue = OperationQueue()
-        queue.name = "QUANT.Paper.OCR"
-        queue.qualityOfService = .userInitiated
-        queue.maxConcurrentOperationCount = 1
-        return queue
-    }()
-
     private func recognize(_ image: CGImage, tableRows: Bool) async throws -> String {
-        try Task.checkCancellation()
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.automaticallyDetectsLanguage = true
-        request.usesLanguageCorrection = true
-        // Once enqueued, only cancel() may access the request outside its operation.
-        let result = AsyncThrowingStream<String, Error> { continuation in
-            let operation = BlockOperation {
-                do {
-                    let text = try autoreleasepool {
-                        try VNImageRequestHandler(cgImage: image).perform([request])
-                        let observations = request.results ?? []
-                        if tableRows { return PaperTableCell.rows(observations.compactMap(PaperTableCell.init)) }
-                        return observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-                    }
-                    continuation.yield(text)
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { reason in
-                if case .cancelled = reason {
-                    operation.cancel()
-                    request.cancel()
-                }
-            }
-            Self.recognitionQueue.addOperation(operation)
+        if !tableRows { return try await QVisionText.read(image) }
+        return try await QVisionText.read(image) { observations in
+            PaperTableCell.rows(observations.compactMap(PaperTableCell.init))
         }
-        var iterator = result.makeAsyncIterator()
-        guard let text = try await iterator.next() else { throw CancellationError() }
-        try Task.checkCancellation()
-        return text
     }
 
-    private func render(_ page: PDFPage) throws -> CGImage {
+    private static func render(_ page: PDFPage) throws -> CGImage {
         // PDFPage.draw applies crop offsets, rotation and annotation appearances itself.
         let bounds = page.bounds(for: .cropBox).applying(page.transform(for: .cropBox))
         let scale = 2400 / max(bounds.width, bounds.height)
@@ -691,10 +443,50 @@ struct PaperTableCell {
         self.init(value, box: observation.boundingBox, slope: (b.y - a.y) / max(0.001, b.x - a.x))
     }
 
-    static func rows(_ cells: [Self]) -> String {
-        // Use longer words to estimate the tilt of a photographed sheet.
+    // On a rotated scan Vision can report level word boxes. In table mode,
+    // look for a common line through cell centers across several columns.
+    // Keep the word edges for sparse pages and ambiguous diagonals.
+    private static func tableSlope(_ cells: [Self]) -> CGFloat {
         let slopes = cells.filter { $0.box.width > 2 * $0.box.height }.map(\.slope).sorted()
-        let tilt = slopes.isEmpty ? 0 : slopes[slopes.count / 2]
+        let fallback = slopes.isEmpty ? 0 : slopes[slopes.count / 2]
+        guard cells.count >= 6 else { return fallback }
+
+        // Bound pair comparisons to 8,128, even on a dense spreadsheet.
+        let ordered = cells.map(\.box).sorted { $0.midX < $1.midX }
+        let sample = stride(from: 0, to: ordered.count, by: (ordered.count + 127) / 128).map { ordered[$0] }
+        let height = sample.map(\.height).sorted()[sample.count / 2]
+        var candidates: [CGFloat] = []
+        var aligned = 0
+        for (i, a) in sample.enumerated() {
+            for b in sample.dropFirst(i + 1) {
+                let dx = b.midX - a.midX, dy = b.midY - a.midY
+                // Short spans amplify small differences in glyph height.
+                guard dx >= 0.2 else { continue }
+                if abs(dy - fallback * dx) <= height * 0.25 { aligned += 1 }
+                if abs(dy) < dx * 0.2 { candidates.append(dy / dx) }
+            }
+        }
+
+        // Require broad support before overriding the word edges. A pair
+        // of sparse columns can align just as well one row out of step.
+        // Scale the band with the type size in normalized page coordinates.
+        candidates.sort()
+        var start = 0, support = max(5, 2 * sample.count / 3, aligned + 1)
+        var best = fallback
+        for end in candidates.indices {
+            while candidates[end] - candidates[start] > height * 0.8 { start += 1 }
+            let count = end + 1 - start
+            let slope = candidates[(start + end) / 2]
+            if count > support || (count == support && abs(slope - fallback) < abs(best - fallback)) {
+                support = count
+                best = slope
+            }
+        }
+        return best
+    }
+
+    static func rows(_ cells: [Self]) -> String {
+        let tilt = tableSlope(cells)
         func baseline(_ cell: Self) -> CGFloat { cell.box.midY - tilt * cell.box.midX }
         var rows = [[Self]]()
         for cell in cells.sorted(by: { baseline($0) > baseline($1) }) {
@@ -728,6 +520,18 @@ private struct PaperImages {
         self.source = source
         self.type = type
         count = type == .tiff ? CGImageSourceGetCount(source) : 1
+    }
+
+    func dimensions(_ index: Int) -> CGSize? {
+        let frame = count == 1 ? CGImageSourceGetPrimaryImageIndex(source) : index
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, frame, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
+              width.doubleValue > 0, height.doubleValue > 0 else { return nil }
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        return (5...8).contains(orientation)
+            ? CGSize(width: height.doubleValue, height: width.doubleValue)
+            : CGSize(width: width.doubleValue, height: height.doubleValue)
     }
 
     func pdfImage(_ index: Int) throws -> (CGImage, CGAffineTransform) {

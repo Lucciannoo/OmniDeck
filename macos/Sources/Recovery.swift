@@ -1,155 +1,6 @@
 import AppKit
 import Darwin
-import SwiftUI
 import UniformTypeIdentifiers
-
-struct RecoveryPanel: View {
-    let id: String
-
-    var body: some View {
-        switch id {
-        case "uninstall": RecoveryInspector()
-        case "restore": RecoveryCopies()
-        default: EmptyView()
-        }
-    }
-}
-
-private struct RecoveryInspector: View {
-    @State private var report: RecoveryDisk.Report?
-    @State private var job: Task<Void, Never>?
-    @State private var confirm = false
-    @State private var moved = false
-    @State private var problem: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Button("Choose App…", systemImage: "app") {
-                    let panel = NSOpenPanel()
-                    panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
-                    panel.allowedContentTypes = [.applicationBundle]
-                    panel.resolvesAliases = false
-                    panel.prompt = "Inspect"
-                    Q.presentChooser(panel) { files in
-                        if let url = files.first { inspect(url) }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(job != nil)
-                if job != nil {
-                    ProgressView().controlSize(.small)
-                    Text(report == nil ? "Checking files…" : "Moving app…").foregroundStyle(.secondary)
-                    if report == nil { Button("Cancel") { job?.cancel() } }
-                }
-            }
-            if let problem {
-                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red).textSelection(.enabled)
-            }
-            if let report {
-                if moved {
-                    Label("Moved \(report.app.url.lastPathComponent) to the Trash. Related files were left in place.",
-                          systemImage: "checkmark.circle")
-                } else {
-                    appDetails(report)
-                }
-                relatedFiles(report)
-            } else if job == nil {
-                Text("Choose a macOS app to see its size, bundle identifier and possible matches in your Library.")
-                Text("Only the selected app can be moved to the Trash, after confirmation. Use the developer’s uninstaller for apps with drivers or system extensions.")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onDisappear { job?.cancel() }
-        .alert("Move \(report?.app.url.lastPathComponent ?? "this app") to the Trash?",
-               isPresented: $confirm, presenting: report?.app) { app in
-            Button("Move to Trash", role: .destructive) { trash(app) }
-            Button("Cancel", role: .cancel) {}
-        } message: { app in
-            Text("QUANT will move only this application and its contents. Files in your Library will stay in place.\n\n\(app.url.path)")
-        }
-    }
-
-    private func appDetails(_ report: RecoveryDisk.Report) -> some View {
-        let app = report.app
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(app.url.path).foregroundStyle(.secondary).textSelection(.enabled)
-                LabeledContent("Bundle ID", value: app.bundleID.isEmpty ? "Unknown" : String(app.bundleID.prefix(220)))
-                    .textSelection(.enabled)
-                LabeledContent("Version", value: String(app.version.prefix(80)))
-                LabeledContent("App size", value: report.size)
-                Divider()
-                if let reason = report.restriction {
-                    Label(reason, systemImage: "lock").foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button("Show in Finder") { Q.reveal(app.url) }
-                    Button("Refresh") { inspect(app.url) }
-                    Spacer()
-                    Button("Move App to Trash…", role: .destructive) { confirm = true }
-                        .disabled(report.restriction != nil)
-                }
-                .disabled(job != nil)
-            }
-            .padding(6)
-        } label: {
-            Text(app.url.lastPathComponent).font(.headline)
-        }
-    }
-
-    private func relatedFiles(_ report: RecoveryDisk.Report) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("These estimates cover readable files in common Library locations that match the bundle ID. Other apps may share these files.")
-                    .font(.callout).foregroundStyle(.secondary)
-                if report.matches.isEmpty {
-                    Text("No accessible matches found.")
-                }
-                ForEach(report.matches) { match in
-                    Divider()
-                    HStack {
-                        Text((match.url.path as NSString).abbreviatingWithTildeInPath)
-                            .lineLimit(2).truncationMode(.middle).help(match.url.path).textSelection(.enabled)
-                        Spacer()
-                        Text(match.size).monospacedDigit().foregroundStyle(.secondary)
-                        Button("Reveal") { Q.reveal(match.url) }
-                            .accessibilityLabel("Reveal \(match.url.path) in Finder")
-                    }
-                }
-            }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Text("Possible related files").font(.headline)
-        }
-    }
-
-    private func inspect(_ url: URL) {
-        moved = false
-        problem = nil
-        report = nil
-        job = Task {
-            defer { job = nil }
-            do { report = try await RecoveryDisk().inspect(url) }
-            catch is CancellationError {}
-            catch { problem = error.localizedDescription }
-        }
-    }
-
-    private func trash(_ app: RecoveryDisk.AppInfo) {
-        problem = nil
-        job = Task {
-            defer { job = nil }
-            do {
-                try await RecoveryDisk().trash(app)
-                moved = true
-            } catch is CancellationError {}
-            catch { problem = error.localizedDescription }
-        }
-    }
-}
 
 // Keep the number of views bounded even when thousands of items were dropped.
 struct RecoveryPage {
@@ -169,9 +20,20 @@ struct RecoveryPage {
     }
 }
 
+// A published copy remains successful even if its metadata needs attention.
+struct RecoveryCopy {
+    let url: URL
+    let warning: String?
+
+    init(_ url: URL, warning: String? = nil) {
+        self.url = url
+        self.warning = warning
+    }
+}
+
 // Keep successful copies when resuming an interrupted job or retrying failed items.
 struct RecoveryBatch {
-    private(set) var results: [Result<URL, Error>] = []
+    private(set) var results: [Result<RecoveryCopy, Error>] = []
     private(set) var queue: [Int] = []
     private(set) var processed = 0
 
@@ -189,7 +51,7 @@ struct RecoveryBatch {
         processed = 0
     }
 
-    mutating func record(_ result: Result<URL, Error>) {
+    mutating func record(_ result: Result<RecoveryCopy, Error>) {
         guard let index = current else { return }
         if index == results.count { results.append(result) }
         else { results[index] = result }
@@ -206,341 +68,18 @@ enum RecoveryDropTarget {
     }
 }
 
-private struct RecoveryCopies: View {
-    @State private var sources: [URL] = []
-    @State private var destination = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-    @State private var batch = RecoveryBatch()
-    @State private var job: Task<Void, Never>?
-    @State private var page = 0
-    @State private var failuresOnly = false
-    @State private var dropping: RecoveryDropTarget?
-    @State private var verifyingFolder = false
-    @State private var cancelled = false
-    @State private var checking = false
-    @State private var trashUnavailable = false
-    @State private var destinationProblem: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
-                    Button("Open Trash in Finder", systemImage: "trash", action: openTrash)
-                    if trashUnavailable {
-                        Label("Couldn’t open the Trash. Click the Trash icon in the Dock.", systemImage: "exclamationmark.triangle")
-                    }
-                    Text("Select the item and choose **File → Put Back** to restore it to its original folder.")
-                    Text("If Put Back is unavailable, drag the item to a folder in Finder.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(6)
-            } label: {
-                Text("Restore from the Trash").font(.headline)
-            }
-            selection
-            if sources.isEmpty {
-                Text("QUANT can’t recover permanently deleted files without a backup.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onDisappear { job?.cancel() }
-    }
-
-    // Only ask Finder to open the Trash on explicit request. Never enumerate it.
-    private func openTrash() {
-        guard let folder = FileManager.default.urls(for: .trashDirectory, in: .userDomainMask).first else {
-            trashUnavailable = true
-            return
-        }
-        trashUnavailable = !NSWorkspace.shared.open(folder)
-    }
-
-    private var selection: some View {
-        let failures = job == nil ? batch.failures : []
-        let complete = job == nil && !sources.isEmpty && batch.results.count == sources.count && failures.isEmpty
-        let visible = RecoveryPage(count: sources.count, page: page, failures: failuresOnly ? failures : nil)
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                dropArea(.sources) {
-                    if sources.isEmpty {
-                        Button("Choose Files or Folders…", systemImage: "folder", action: choose)
-                            .buttonStyle(.borderedProminent)
-                        Text("Or drop backup files and folders here.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        HStack {
-                            Text(sources.count == 1 ? "Source" : "\(sources.count) items")
-                            Spacer()
-                            Button("Change…", action: choose).accessibilityLabel("Change source items")
-                            Button("Clear") { select([]) }
-                        }
-                        if sources.count == 1 { path(sources[0]) }
-                    }
-                }
-                Divider()
-                dropArea(.destination) {
-                    HStack {
-                        Text(complete ? "Copied to" : "Copy to").fixedSize()
-                        if let destination { path(destination) }
-                        Spacer()
-                        Button(destination == nil ? "Choose Folder…" : "Change…") {
-                            Q.pickFolder { folder in chooseDestination(folder) }
-                        }
-                        .accessibilityLabel("Choose destination folder")
-                    }
-                    if job == nil {
-                        Text("Drop a folder here to change the destination.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-                if let destinationProblem {
-                    Label(destinationProblem, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if verifyingFolder {
-                    HStack {
-                        ProgressView("Checking destination…").controlSize(.small)
-                        Spacer()
-                        Button("Cancel", role: .cancel) { job?.cancel() }
-                    }
-                } else if !sources.isEmpty {
-                    controls(failures: failures.count)
-                    if sources.count > 1 || !batch.results.isEmpty {
-                        ForEach(visible.indices, id: \.self) { i in
-                            if sources.indices.contains(i) {
-                                Divider()
-                                sourceRow(sources[i], index: i)
-                            }
-                        }
-                    }
-                    if sources.count > RecoveryPage.size {
-                        if !failures.isEmpty && failures.count < sources.count {
-                            Button(failuresOnly ? "Show all items" : "Show failures (\(failures.count))") {
-                                failuresOnly.toggle()
-                                page = 0
-                            }
-                        }
-                        if visible.lastPage > 0 { pagination(visible) }
-                    }
-                }
-            }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Text("Copy from a backup").font(.headline)
-        }
-    }
-
-    // Keep Finder drops for the backup and its destination disjoint. A drop
-    // only changes the selection. Copying always needs a separate action.
-    private func dropArea<Content: View>(_ target: RecoveryDropTarget,
-                                         @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6, content: content)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(6)
-        .contentShape(Rectangle())
-        .disabled(job != nil)
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(dropping == target ? Color.accentColor : .clear, lineWidth: 2)
-                .allowsHitTesting(false)
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard job == nil else { return false }
-            guard target.accepts(urls) else {
-                if target == .destination { destinationProblem = "Drop one local folder. The destination hasn’t changed." }
-                return false
-            }
-            switch target {
-            case .sources: select(urls)
-            case .destination: chooseDestination(urls[0])
-            }
-            return true
-        } isTargeted: { active in
-            if active && job == nil { dropping = target }
-            else if dropping == target { dropping = nil }
-        }
-    }
-
-    private func chooseDestination(_ folder: URL) {
-        guard job == nil else { return }
-        destinationProblem = nil
-        verifyingFolder = true
-        job = Task {
-            defer { verifyingFolder = false; job = nil }
-            do {
-                try await RecoveryDisk().checkDestination(folder, for: sources)
-                try Task.checkCancellation()
-                guard destination != folder else { return }
-                destination = folder
-                resetResults()
-            } catch is CancellationError {
-            } catch {
-                destinationProblem = "Destination unchanged. " + error.localizedDescription
-            }
-        }
-    }
-
-    private func path(_ url: URL) -> some View {
-        Text((url.path as NSString).abbreviatingWithTildeInPath)
-            .lineLimit(1).truncationMode(.middle).help(url.path)
-            .textSelection(.enabled).foregroundStyle(.secondary)
-    }
-
-    @ViewBuilder private func controls(failures: Int) -> some View {
-        if let job, let current = batch.current, sources.indices.contains(current) {
-            HStack {
-                ProgressView().controlSize(.small)
-                if checking {
-                    Text("Checking destination…")
-                } else {
-                    Text("Copying \(batch.processed + 1) of \(batch.queue.count)").monospacedDigit()
-                    Text(sources[current].lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Cancel", role: .cancel) { job.cancel() }
-            }
-        } else if job == nil {
-            let copied = batch.results.count - failures
-            if copied == sources.count {
-                if copied > 1 {
-                    Label("\(copied) items copied", systemImage: "checkmark.circle.fill")
-                }
-            } else {
-                if cancelled || !batch.results.isEmpty {
-                    Text((cancelled ? "Cancelled. " : "") + "\(copied) of \(sources.count) copied" +
-                         (failures > 0 ? " · \(failures) failed" : ""))
-                } else {
-                    Text("QUANT keeps the originals and adds a number if a name is taken.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Button(copyTitle(failures: failures), systemImage: "doc.on.doc") {
-                    if let destination { restore(to: destination) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(destination == nil)
-            }
-        }
-    }
-
-    private func copyTitle(failures: Int) -> String {
-        if cancelled || (!batch.results.isEmpty && batch.results.count < sources.count) { return "Resume Copy" }
-        if failures > 0 { return failures == 1 ? "Retry Failed Item" : "Retry Failed Items" }
-        return sources.count == 1 ? "Copy 1 Item" : "Copy \(sources.count) Items"
-    }
-
-    private func pagination(_ visible: RecoveryPage) -> some View {
-        HStack(spacing: 4) {
-            HStack(spacing: 4) {
-                Button("First page", systemImage: "chevron.left.2") { page = 0 }.help("First page")
-                Button("Previous page", systemImage: "chevron.left") { page -= 1 }.help("Previous page")
-            }
-            .disabled(visible.range.lowerBound == 0)
-            Text("\(visible.range.lowerBound + 1)–\(visible.range.upperBound) of \(visible.total)")
-                .monospacedDigit().foregroundStyle(.secondary)
-            HStack(spacing: 4) {
-                Button("Next page", systemImage: "chevron.right") { page += 1 }.help("Next page")
-                Button("Last page", systemImage: "chevron.right.2") { page = visible.lastPage }.help("Last page")
-            }
-            .disabled(visible.range.upperBound == visible.total)
-        }
-        .labelStyle(.iconOnly)
-    }
-
-    private func sourceRow(_ url: URL, index: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if sources.count > 1 { path(url) }
-            if index < batch.results.count {
-                switch batch.results[index] {
-                case .success(let output):
-                    HStack {
-                        Label(output.lastPathComponent, systemImage: "checkmark.circle")
-                            .lineLimit(1).truncationMode(.middle).help(output.path)
-                        Spacer()
-                        Button("Show in Finder") { Q.reveal(output) }
-                            .accessibilityLabel("Show \(output.lastPathComponent) in Finder")
-                    }
-                case .failure(let error):
-                    Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    private func choose() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = true
-        panel.resolvesAliases = false
-        panel.message = "Choose files or folders from a backup you can open in Finder."
-        panel.prompt = "Choose"
-        Q.presentChooser(panel) { select($0) }
-    }
-
-    private func select(_ urls: [URL]) {
-        sources = urls
-        resetResults()
-    }
-
-    private func resetResults() {
-        batch = RecoveryBatch()
-        destinationProblem = nil
-        cancelled = false
-        page = 0
-        failuresOnly = false
-    }
-
-    private func restore(to folder: URL) {
-        guard job == nil else { return }
-        batch.prepare(count: sources.count)
-        destinationProblem = nil
-        checking = true
-        page = 0
-        failuresOnly = false
-        job = Task {
-            defer {
-                job = nil
-                checking = false
-                let failed = batch.failures.count
-                failuresOnly = sources.count > RecoveryPage.size && failed > 0 && failed < sources.count
-                page = 0
-            }
-            let disk = RecoveryDisk()
-            do {
-                try await disk.checkDestination(folder, for: sources)
-            } catch is CancellationError {
-                cancelled = true
-                return
-            } catch {
-                destinationProblem = error.localizedDescription
-                return
-            }
-            cancelled = false
-            checking = false
-            while let row = batch.current {
-                do {
-                    let output = try await disk.recover(sources[row], to: folder)
-                    batch.record(.success(output))
-                } catch is CancellationError {
-                    cancelled = true
-                    break
-                } catch {
-                    batch.record(.failure(error))
-                }
-            }
-        }
-    }
-}
-
 // Keep directory walks, metadata reads and file operations off the UI thread.
 actor RecoveryDisk {
     private let fm = FileManager.default
+    private let restoreFlags: @Sendable (Int32, UInt32) -> Int32
+
+    private let makeStage: @Sendable (URL) throws -> QExportStage
+
+    init(restoreFlags: @escaping @Sendable (Int32, UInt32) -> Int32 = { fchflags($0, $1) },
+         makeStage: @escaping @Sendable (URL) throws -> QExportStage = { try QExportStage(in: $0, allowAlias: false) }) {
+        self.restoreFlags = restoreFlags
+        self.makeStage = makeStage
+    }
     // For a batch of same-named backups avoid trying every occupied number
     // again. The original name is always tried first and every rename is exclusive.
     private var nextNumber: [URL: Int] = [:]
@@ -637,7 +176,7 @@ actor RecoveryDisk {
         return AppInfo(url: url, bundle: bundle, metadata: metadata,
                        binary: executableSnapshot(executable, in: contents),
                        bundleID: info["CFBundleIdentifier"] as? String ?? "",
-                       version: version ?? "Unknown", executable: executable)
+                       version: version ?? String(localized: "Unknown"), executable: executable)
     }
 
     // The identifier is supplied by the selected app. Only allow literal, bounded path components.
@@ -651,26 +190,26 @@ actor RecoveryDisk {
     private func restriction(for app: AppInfo) -> String? {
         let path = app.url.path
         let identifier = app.bundleID.lowercased()
-        guard validID(app.bundleID) else { return "The app has no usable bundle identifier." }
+        guard validID(app.bundleID) else { return String(localized: "The app has no usable bundle identifier.") }
         if identifier.hasPrefix("com.apple.") || path.hasPrefix("/System/") {
-            return "Apple and system apps are protected."
+            return String(localized: "Apple and system apps are protected.")
         }
         if identifier == Bundle.main.bundleIdentifier?.lowercased() || path == Bundle.main.bundleURL.path {
-            return "QUANT can’t move itself to the Trash."
+            return String(localized: "QUANT can’t move itself to the Trash.")
         }
-        guard app.binary != nil else { return "The app’s executable could not be verified." }
+        guard app.binary != nil else { return String(localized: "The app’s executable could not be verified.") }
         let locations = ["/Applications", fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
         guard locations.contains(app.url.deletingLastPathComponent().path),
               app.url.resolvingSymlinksInPath().path == path,
               (try? app.url.resourceValues(forKeys: [.isVolumeKey]).isVolume) != true else {
-            return "Only apps directly inside /Applications or ~/Applications can be moved to the Trash."
+            return String(localized: "Only apps directly inside /Applications or ~/Applications can be moved to the Trash.")
         }
         guard fm.isDeletableFile(atPath: path) else {
-            return "You don’t have permission to move this app."
+            return String(localized: "You don’t have permission to move this app.")
         }
         if !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).isEmpty ||
             NSWorkspace.shared.runningApplications.contains(where: { $0.executableURL?.path.hasPrefix(path + "/") == true }) {
-            return "Quit the app and its helpers, then refresh."
+            return String(localized: "Quit the app and its helpers, then refresh.")
         }
         return nil
     }
@@ -680,13 +219,13 @@ actor RecoveryDisk {
         var partial = false
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
         if try kind(url) == .typeRegular {
-            guard let count = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return "Unknown" }
+            guard let count = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return String(localized: "Unknown") }
             bytes = Int64(count)
         } else {
             guard let entries = fm.enumerator(at: url, includingPropertiesForKeys: Array(keys), errorHandler: { _, _ in
                 partial = true
                 return true
-            }) else { return "Unknown" }
+            }) else { return String(localized: "Unknown") }
             for case let file as URL in entries {
                 try Task.checkCancellation()
                 guard let values = try? file.resourceValues(forKeys: keys) else {
@@ -703,7 +242,7 @@ actor RecoveryDisk {
             }
         }
         let result = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        return partial ? "\(result) (partial)" : result
+        return partial ? String(localized: "\(result) (partial)") : result
     }
 
     func inspect(_ url: URL, library: URL? = nil) throws -> Report {
@@ -721,7 +260,7 @@ actor RecoveryDisk {
                 let item = directory.appendingPathComponent(app.bundleID + suffix)
                 guard (try? kind(directory)) == .typeDirectory, let type = try? kind(item),
                       type == .typeRegular || type == .typeDirectory else { continue }
-                let size = (try? measuredSize(item)) ?? "Unknown"
+                let size = (try? measuredSize(item)) ?? String(localized: "Unknown")
                 matches.append(Match(url: item, size: size))
             }
         }
@@ -734,7 +273,7 @@ actor RecoveryDisk {
         guard try describe(app.url) == app else {
             throw QError("The selected app changed. Inspect it again before continuing.")
         }
-        if let reason = restriction(for: app) { throw QError(reason) }
+        if let reason = restriction(for: app) { throw QError(verbatim: reason) }
         guard try Snapshot(app.url) == app.bundle else { throw QError("The selected app changed. Inspect it again.") }
     }
 
@@ -781,12 +320,12 @@ actor RecoveryDisk {
         return (fd, attributes.st_flags)
     }
 
-    private func discardStage(_ scratch: URL, original: Snapshot) {
-        guard let current = try? Snapshot(scratch), current.sameItem(as: original) else { return }
-        do { try fm.removeItem(at: scratch); return } catch {}
+    private func discardStage(_ stage: QExportStage) {
+        stage.discard()
+        guard stage.isOriginal else { return }
         // An interrupted directory copy can already contain locked files and read-only
         // folders. Only adjust our own private copies, never links or their targets.
-        guard let items = fm.enumerator(at: scratch, includingPropertiesForKeys: nil) else { return }
+        guard let items = fm.enumerator(at: stage.workspace, includingPropertiesForKeys: nil) else { return }
         for case let file as URL in items {
             var status = stat()
             guard lstat(file.path, &status) == 0, status.st_uid == geteuid() else { continue }
@@ -795,26 +334,43 @@ actor RecoveryDisk {
             if status.st_flags & lockFlags != 0 { _ = lchflags(file.path, status.st_flags & ~lockFlags) }
             if mode == S_IFDIR { _ = lchmod(file.path, 0o700) }
         }
-        try? fm.removeItem(at: scratch)
+        stage.discard()
     }
 
     private func inTrash(_ url: URL) -> Bool {
         url.pathComponents.contains { [".trash", ".trashes"].contains($0.lowercased()) }
     }
 
-    private func destinationFolder(_ folder: URL) throws -> URL {
+    // A folder's modification date and size change with each successful copy.
+    // Pin its resolved path and identity across the batch, including retries.
+    struct Destination: Equatable {
+        let url: URL
+        let device: UInt64
+        let inode: UInt64
+    }
+
+    struct DestinationChanged: LocalizedError {
+        var errorDescription: String? { String(localized: "The destination changed. Check the folder and choose it again.") }
+    }
+
+    private func destinationFolder(_ folder: URL, matching expected: Destination?) throws -> Destination {
         guard Self.local(folder) else { throw QError("Choose a local destination folder in Finder.") }
         guard !inTrash(folder) else { throw QError("Choose a destination folder outside the Trash.") }
         let destination = folder.resolvingSymlinksInPath()
         guard !inTrash(destination) else { throw QError("Choose a destination folder outside the Trash.") }
-        guard (try? kind(destination)) == .typeDirectory,
-              (try? destination.resourceValues(forKeys: [.isPackageKey]).isPackage) != true else {
+        guard let item = try? Snapshot(destination), item.type == .typeDirectory else {
+            if expected != nil { throw DestinationChanged() }
+            throw QError("Choose a folder, not a file or an app.")
+        }
+        let checked = Destination(url: destination, device: item.device, inode: item.inode)
+        if let expected, checked != expected { throw DestinationChanged() }
+        guard (try? destination.resourceValues(forKeys: [.isPackageKey]).isPackage) != true else {
             throw QError("Choose a folder, not a file or an app.")
         }
         guard fm.isWritableFile(atPath: destination.path) else {
             throw QError("QUANT can’t write to this destination. Choose a folder you can save files in.")
         }
-        return destination
+        return checked
     }
 
     private func ancestors(of folder: URL) throws -> [Snapshot] {
@@ -829,10 +385,11 @@ actor RecoveryDisk {
 
     // Validate the entire selection before the first write. Even the first file
     // must not land inside a folder selected later in the same batch.
-    func checkDestination(_ folder: URL, for sources: [URL]) throws {
+    @discardableResult
+    func checkDestination(_ folder: URL, for sources: [URL], matching expected: Destination? = nil) throws -> Destination {
         try Task.checkCancellation()
-        let destination = try destinationFolder(folder)
-        let parents = try ancestors(of: destination)
+        let destination = try destinationFolder(folder, matching: expected)
+        let parents = try ancestors(of: destination.url)
         for source in sources {
             try Task.checkCancellation()
             // Report missing or unreadable sources individually during the copy.
@@ -841,6 +398,7 @@ actor RecoveryDisk {
                 throw QError("Choose a destination outside the selected folders.")
             }
         }
+        return destination
     }
 
     private func sourceProblem(_ source: URL) -> QError {
@@ -850,12 +408,13 @@ actor RecoveryDisk {
         return QError("Can’t read this source. Reconnect the backup drive or choose an item you can open in Finder.")
     }
 
-    func recover(_ source: URL, to folder: URL) throws -> URL {
+    func recover(_ source: URL, to folder: URL, matching expected: Destination? = nil) throws -> RecoveryCopy {
         try Task.checkCancellation()
         guard Self.local(source), !["", "/", ".", ".."].contains(source.lastPathComponent) else {
             throw QError("Choose local files or folders from Finder.")
         }
-        let destination = try destinationFolder(folder)
+        let checked = try destinationFolder(folder, matching: expected)
+        let destination = checked.url
         guard let original = try? Snapshot(source) else { throw sourceProblem(source) }
         let type = original.type
         guard type == .typeRegular || type == .typeDirectory else {
@@ -871,13 +430,14 @@ actor RecoveryDisk {
                 throw QError("Choose a destination outside the selected folder.")
             }
         }
-        // Stage on the destination volume. Only publish a complete copy, using an exclusive
-        // rename so even a concurrent writer or a dangling symlink cannot be overwritten.
-        let scratch = destination.appendingPathComponent(".quant-restore-" + UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let stageID = try Snapshot(scratch)
-        defer { discardStage(scratch, original: stageID) }
-        let staged = scratch.appendingPathComponent("item")
+        // A Finder rename during copy must not leave the private workspace
+        // inside the old destination. Publish through the pinned directory.
+        let stage = try makeStage(destination)
+        defer { discardStage(stage) }
+        if type == .typeDirectory, try ancestors(of: stage.workspace).contains(where: { $0.sameItem(as: original) }) {
+            throw QError("Choose a destination outside the selected folder.")
+        }
+        let staged = stage.dataURL
         do {
             try copy(source, to: staged)
         } catch let error as POSIXError {
@@ -889,6 +449,10 @@ actor RecoveryDisk {
             }
         }
         try Task.checkCancellation()
+        // A large copy may span a drive change. Recheck before publishing it.
+        _ = try destinationFolder(folder, matching: checked)
+        // This checks the selected item. Changes inside a folder may not alter
+        // its own metadata, so a live folder copy is best effort.
         guard try Snapshot(source) == original, try kind(staged) == type else {
             throw QError("The source changed while it was being copied. Try again.")
         }
@@ -910,20 +474,17 @@ actor RecoveryDisk {
             while number > 1, !stem.isEmpty, stem.utf8.count + ending.utf8.count > 255 { stem.removeLast() }
             let name = (stem.isEmpty ? "Restored" : stem) + ending
             let target = number == 1 ? preferred : destination.appendingPathComponent(name, isDirectory: type == .typeDirectory)
-            if renamex_np(staged.path, target.path, UInt32(RENAME_EXCL)) == 0 {
+            do {
+                _ = try stage.publish(staged, to: target)
                 if nextNumber.count >= 256 { nextNumber.removeAll(keepingCapacity: true) }
                 nextNumber[preferred] = number > 1 ? number + 1 : nil
-                if let lock, fchflags(lock.fd, lock.flags) != 0 {
-                    throw QError("Copied \(target.lastPathComponent), but macOS couldn’t restore its lock. Check the copy in Finder.")
+                if let lock, restoreFlags(lock.fd, lock.flags) != 0 {
+                    return RecoveryCopy(target, warning: String(localized: "macOS couldn’t restore the Finder lock. Check the copy in Finder."))
                 }
-                return target
+                return RecoveryCopy(target)
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                number = number == 1 ? nextNumber[preferred] ?? 2 : number + 1
             }
-            let code = errno
-            guard code == EEXIST else {
-                if code == ENOTSUP { throw QError("This volume doesn’t support safe renaming. Choose another folder.") }
-                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-            }
-            number = number == 1 ? nextNumber[preferred] ?? 2 : number + 1
         }
         throw QError("No unused file name was available in this folder.")
     }

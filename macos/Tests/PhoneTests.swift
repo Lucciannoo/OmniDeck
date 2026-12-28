@@ -1,4 +1,4 @@
-// Build with Sources/Shared.swift and Sources/Phone.swift. Pass an existing scratch directory.
+// Run with python3 macos/test.py QUANT.app --only PhoneTests. Pass an existing scratch directory.
 // All listeners and requests use IPv4 loopback. Text uses detached, in-memory items only.
 import AppKit
 import Darwin
@@ -182,6 +182,14 @@ struct PhoneTests {
     static func main() {
         signal(SIGPIPE, SIG_IGN)
         do {
+            if CommandLine.arguments.contains("--german-pages") {
+                try germanPages()
+                return
+            }
+            if CommandLine.arguments.contains("--offline-notices") {
+                try notices()
+                return
+            }
             try run()
             print("Phone, file link and clipboard loopback tests passed")
         } catch {
@@ -190,8 +198,71 @@ struct PhoneTests {
         }
     }
 
+    static func germanPages() throws {
+        func page(_ mode: PhoneTransfer, source: String? = nil) -> String {
+            String(decoding: PhonePage.render(mode: mode, sources: source.map { [($0, 40)] } ?? [], nonce: "test"), as: UTF8.self)
+        }
+        let text = page(.text("Keep <this> unchanged"))
+        try check(text.contains("<html lang=\"de\">") && text.contains("Text vom Mac")
+                  && text.contains("Keep &lt;this&gt; unchanged"), "Translate labels only")
+        let one = page(.files([], oneUse: true), source: "name <&>.txt")
+        try check(one.contains("Datei vom Mac") && one.contains("name &lt;&amp;&gt;.txt"), "File name escaping")
+        try checkPage(one, setup: """
+            const buttonElement = {}, status = {};
+            const document = {querySelector: () => ({querySelector: () => buttonElement}), getElementById: () => status};
+            """, verify: """
+            form.onsubmit({});
+            buttonElement.disabled && buttonElement.textContent === "Angefordert" && status.textContent.includes("Browser")
+            """)
+        for mode in [PhoneTransfer.receiveFile, .receiveText] {
+            let input = page(mode)
+            try check(input.contains("An den Mac senden") && input.contains("Code {code}") &&
+                      input.contains(mode.receivesText ? "Zu sendender Text" : "Datei auswählen"), "German upload")
+            try checkPage(input, setup: "const document = {getElementById: () => ({})};",
+                          verify: "typeof send.onclick === 'function'")
+        }
+        let sentence = "Quotes ' & \" </script> line\n\u{2028}next"
+        let literal = PhonePage.quote(sentence)
+        let context = JSContext()!
+        try check(!literal.contains("<") && context.evaluateScript(literal)?.toString() == sentence, "Inline script quoting")
+        print("German phone text, names, one-use controls and upload scripts passed.")
+    }
+
+    static func notices() throws {
+        let file = URL(fileURLWithPath: "/synthetic/example.txt")
+        let outgoing: [PhoneTransfer] = [.text("Synthetic"), .files([file], oneUse: false), .files([file], oneUse: true)]
+        for mode in outgoing {
+            let notice = mode.exposureNotice ?? ""
+            try check(notice.contains("Anyone with the link") && notice.contains("HTTP is unencrypted"), "Outgoing exposure notice")
+        }
+        try check(PhoneTransfer.receiveText.exposureNotice == nil && PhoneTransfer.receiveFile.exposureNotice == nil,
+                  "Incoming transfers use separate approval")
+        try check(outgoing[0].exposureNotice?.contains("text") == true, "Text exposure is explicit")
+    }
+
+    static func networkSelection() throws {
+        let rows: [(String, String, Int32)] = [
+            ("bridge0", "10.0.0.4", IFF_UP), ("en10", "192.168.9.4", IFF_UP),
+            ("en2", "172.20.0.2", IFF_UP), ("bridge1", "172.20.0.2", IFF_UP),
+            ("en0", "10.0.0.3", 0), ("utun0", "10.0.0.5", IFF_UP | IFF_POINTOPOINT),
+            ("lo0", "10.0.0.6", IFF_UP | IFF_LOOPBACK), ("en1", "127.0.0.1", IFF_UP),
+            ("en3", "203.0.113.1", IFF_UP)
+        ]
+        let choices = rows.compactMap { BridgeLAN(name: $0.0, host: $0.1, flags: UInt32($0.2)) }
+        let (ordered, first) = BridgeLAN.selection(keeping: "", from: choices)
+        try check(ordered.map(\.name) == ["en2", "en10", "bridge0"] && first == "172.20.0.2", "LAN priority")
+        try check(BridgeLAN.selection(keeping: "10.0.0.4", from: choices).1 == "10.0.0.4", "Keep user choice")
+        try check(BridgeLAN.selection(keeping: "10.0.0.3", from: choices).1 == first, "Replace vanished adapter")
+        try check(BridgeLAN.selection(keeping: first, from: []).1.isEmpty, "No adapters")
+        for value in ["10.1", "10.0.0.1%en0", "10.0.0.1\0x", "010.0.0.1", "10.0.0.1/8", "10.0.0.1 "] {
+            try check(!BridgeLAN.isPrivate(value), "Reject ambiguous addresses")
+        }
+    }
+
     static func run() throws {
-        guard CommandLine.arguments.count == 2 else { throw QError("Pass an existing scratch directory") }
+        try networkSelection()
+        try notices()
+        guard CommandLine.arguments.count >= 2 else { throw QError("Pass an existing scratch directory") }
         let fm = FileManager.default
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
             .appendingPathComponent("PhoneTests-" + UUID().uuidString, isDirectory: true)
@@ -299,6 +370,8 @@ struct PhoneTests {
             try check(try Data(contentsOf: saved) == bytes, "Full upload")
             let metadata = try saved.resourceValues(forKeys: [.quarantinePropertiesKey])
             try check(metadata.quarantineProperties != nil, "Quarantine metadata")
+            let permissions = try fm.attributesOfItem(atPath: saved.path)[.posixPermissions] as? NSNumber
+            try check(permissions?.intValue == 0o600, "Received files must be private")
         }
         try fileLinks(root)
         try receiveFiles(output)
@@ -425,6 +498,7 @@ struct PhoneTests {
                                          body: Data(repeating: 21, count: 64_000), declared: 500_000)
             defer { try? socket.close() }
             try phone.waitForProgress()
+            try check(try Set(fm.contentsOfDirectory(atPath: output.path)) == before, "No visible upload prefix")
             let start = ProcessInfo.processInfo.systemUptime
             try phone.wait(stop: cancel)
             let elapsed = ProcessInfo.processInfo.systemUptime - start
@@ -440,13 +514,27 @@ struct PhoneTests {
     }
 
     static func clipboard() throws {
+        // A String comparison treats these edits as equal. Only one fits on the wire.
+        let padding = String(repeating: "a", count: PhoneTransfer.maxText - 2)
+        var editor = QEditorBuffer()
+        try check(!PhoneTransfer.canSend(editor.text), "Empty clipboard")
+        editor.text = padding + "é"
+        let accepted = editor
+        try check(PhoneTransfer.canSend(editor.text), "Composed text at the exact limit")
+        editor.text = padding + "e\u{301}"
+        try check(editor.text == accepted.text && editor != accepted, "Same letters with different bytes")
+        try check(!PhoneTransfer.canSend(editor.text), "Decomposed text over the limit")
+        editor.text = padding + "é"
+        try check(editor == accepted && PhoneTransfer.canSend(editor.text), "Reversible clipboard edit")
+
         let prefix = "\nPaste < & \" </textarea> > e\u{301} / é\t🧭\n第二行\n"
         let message = prefix + String(repeating: "Z", count: PhoneTransfer.maxText - prefix.utf8.count)
         let bytes = Data(message.utf8)
         let source = NSPasteboardItem()
-        guard source.setString(message, forType: .string), let chosen = source.string(forType: .string) else {
+        guard source.setString(message, forType: .string) else {
             throw QError("Cannot create isolated clipboard item")
         }
+        let chosen = try QEditorBuffer.clipboardText(from: source.data(forType: .string))
         let outgoing = try Fixture(.text(chosen))
         _ = source.setString("Changed after starting", forType: .string)
         let html = try outgoing.request().text
@@ -465,8 +553,8 @@ struct PhoneTests {
         let multiline = "\u{feff}Résumé\r\n東京\r\0</script>\n📝"
         let raw = Data(multiline.utf8)
         let paste = NSPasteboardItem()
-        guard paste.setString(multiline, forType: .string), let data = paste.data(forType: .string),
-              let selected = String(validating: data, as: UTF8.self) else { throw QError("Missing UTF-8 paste") }
+        guard paste.setString(multiline, forType: .string) else { throw QError("Missing UTF-8 paste") }
+        let selected = try QEditorBuffer.clipboardText(from: paste.data(forType: .string))
         let exact = try Fixture(.text(selected))
         let special = try exact.request().text
         let payload = Data(multiline.utf8).base64EncodedString()

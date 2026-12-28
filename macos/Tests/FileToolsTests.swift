@@ -1,4 +1,4 @@
-// Build with Sources/Shared.swift and Sources/FileTools.swift.
+// Run with python3 macos/test.py QUANT.app --only FileToolsTests.
 // Pass an existing scratch directory and, optionally, a local ffmpeg path for the video test.
 import Foundation
 import Darwin
@@ -56,6 +56,27 @@ struct FileToolsTests {
         let empty = try directory(root, "empty")
         try check(try QFTree.scan(empty).tiles(in: bounds, at: 0).isEmpty, "Empty folder")
         print("Disk map passed")
+    }
+
+    static func diskAllocation(_ root: URL) throws {
+        let dir = try directory(root, "map-allocation")
+        let nested = try directory(dir, "nested")
+        let first = nested.appendingPathComponent("generated.bin")
+        let second = dir.appendingPathComponent("other.bin")
+        try Data(repeating: 0x41, count: 8193).write(to: first)
+        try Data(repeating: 0x42, count: 37).write(to: second)
+        let firstSize = try first.resourceValues(forKeys: [.fileAllocatedSizeKey]).fileAllocatedSize
+        let secondSize = try second.resourceValues(forKeys: [.fileAllocatedSizeKey]).fileAllocatedSize
+        let expected = Int64(firstSize ?? 8193) + Int64(secondSize ?? 37)
+        let logical = try QFTree.scan(dir)
+        let allocated = try QFTree.scan(dir, onDisk: true)
+        try check(!logical.onDisk && logical.stats.bytes == 8230, "Logical size remains the default")
+        try check(allocated.onDisk && allocated.stats.bytes == expected && allocated.nodes[0].bytes == expected,
+                  "Disk allocation totals include nested files")
+        try check(QFFileSize.bytes(logical: 123, allocated: nil) == 123 &&
+                  QFFileSize.bytes(logical: 123, allocated: -1) == 123 &&
+                  QFFileSize.bytes(logical: 123, allocated: 0) == 0, "Missing allocation and zero allocation")
+        print("Disk allocation passed")
     }
 
     static func largeMap(_ root: URL) throws {
@@ -178,7 +199,143 @@ struct FileToolsTests {
             try check(Set(matches.groups[0].files.map { $0.url.lastPathComponent }) == ["first.mp4", "resized.mp4"],
                       "Exclude different duration and different middle frame")
             print("Similar video passed · four decoded clips, one resized pair")
+            try await mixedVideo(root, ffmpeg: ffmpeg)
+        } else {
+            print("SKIP check · Video similarity requires FFmpeg to generate test inputs.")
         }
+    }
+
+    static func mixedVideo(_ root: URL, ffmpeg: String) async throws {
+        guard Q.executable("ffmpeg") != nil, Q.executable("ffprobe") != nil else {
+            print("SKIP check · Mixed video similarity requires local FFmpeg and FFprobe.")
+            return
+        }
+        let dir = try directory(root, "Mixed video")
+        func encode(_ args: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: ffmpeg)
+            process.arguments = ["-nostdin", "-v", "error", "-y", "-filter_threads", "1",
+                                 "-threads", "1"] + args
+            process.standardInput = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            try check(process.terminationStatus == 0, "Mixed video fixture creation")
+        }
+        func path(_ name: String) -> String { dir.appendingPathComponent(name).path }
+        try encode(["-f", "lavfi", "-i", "color=c=blue:s=160x96:r=10:d=2", "-vf",
+                    "drawbox=x=10:y=10:w=30:h=25:color=red:t=fill,drawbox=x=80:y=35:w=35:h=25:color=white:t=fill:enable='between(t,0.65,1.35)'",
+                    "-an", "-c:v", "libx264", "-threads", "1", path("reference.mp4")])
+        try encode(["-i", path("reference.mp4"), "-c:v", "copy", path("same.mkv")])
+        try encode(["-i", path("reference.mp4"), "-c:v", "mjpeg", "-q:v", "2",
+                    "-threads", "1", path("same.avi")])
+        let web = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+                   "-crf", "12", "-b:v", "0", "-threads", "1"]
+        try encode(["-i", path("reference.mp4")] + web + [path("same.webm")])
+        for (name, color) in [("red.webm", "0xff0000"), ("green.webm", "0x009600")] {
+            try encode(["-f", "lavfi", "-i", "color=c=\(color):s=160x96:r=10:d=2"] + web + [path(name)])
+        }
+        try encode(["-i", path("reference.mp4"), "-vf",
+                    "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='between(t,0.65,1.35)'"]
+                   + web + [path("different-middle.webm")])
+        // Exercise the fallback even on machines where AVFoundation reads a container.
+        for name in ["same.mkv", "same.avi", "same.webm"] {
+            let sample = try await QFVideoFrames.read(dir.appendingPathComponent(name),
+                                                    size: (try fm.attributesOfItem(atPath: path(name))[.size] as? NSNumber)?.int64Value ?? 0)
+            try check(abs(sample.seconds - 2) < 0.1 && sample.frames.count == 3 &&
+                      sample.frames.allSatisfy { $0.width == 128 && $0.height == 128 }, "Three bounded samples for \(name)")
+        }
+        let report = try await QFDuplicates.scan(dir, similar: true)
+        try check(report.unreadableMedia == 0 && report.stats.files == 7, "Mixed video decoded")
+        try check(report.groups.count == 1 && !report.groups[0].exact, "One similar video group")
+        let names = Set(report.groups[0].files.map { $0.url.lastPathComponent })
+        try check(names == ["reference.mp4", "same.mkv", "same.avi", "same.webm"],
+                  "Cross-format match excludes different color and middle frame")
+        func sampled(_ file: URL) async throws -> QFPrint {
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            let sample = try await QFVideoFrames.read(file, size: Int64(size))
+            try check(sample.frames.count == 3, "Missing comparison frame in " + file.lastPathComponent)
+            var key = QFPrint()
+            key.duration = sample.seconds
+            for frame in sample.frames { try key.add(frame) }
+            return key
+        }
+        // The last frame starts at 500 ms. At 840 ms it is still visible,
+        // but an accurate input seek would discard it and find no successor.
+        let folder = try directory(root, "Held frame")
+        for (name, encoder) in [("two.mkv", "libx264"), ("two.avi", "mjpeg")] {
+            let held = folder.appendingPathComponent(name)
+            try encode(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=2:d=1",
+                        "-c:v", encoder, "-threads", "1", held.path])
+            let frames = try await sampled(held)
+            try check(frames.frames[1].rgba == frames.frames[2].rgba && frames.frames[0].rgba != frames.frames[1].rgba,
+                      "Compared different points within one held frame in " + name)
+        }
+        // A 601 matrix alone does not declare gamma 2.8. The same color
+        // bars must survive a conversion from limited to full-range YUV.
+        let bars = try directory(root, "Color bars")
+        let mkv = bars.appendingPathComponent("limited.mkv")
+        let avi = bars.appendingPathComponent("full.avi")
+        try encode(["-f", "lavfi", "-i", "smptebars=s=320x180:d=2:r=17", "-colorspace", "bt470bg",
+                    "-c:v", "libx264", "-threads", "1", mkv.path])
+        try encode(["-i", mkv.path, "-c:v", "mjpeg", "-threads", "1", "-q:v", "2", avi.path])
+        let limited = try await sampled(mkv)
+        let full = try await sampled(avi)
+        try check(limited.similar(to: full), "601 color bars split by range")
+        var refused = false
+        do {
+            _ = try await QFVideoFrames.read(dir.appendingPathComponent("same.mkv"),
+                                             size: QFVideoFrames.maximumBytes + 1)
+        } catch is QError { refused = true }
+        try check(refused, "Oversized fallback was accepted.")
+        let cancelled = Task { try await QFVideoFrames.read(dir.appendingPathComponent("same.mkv"), size: 1) }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            throw QError("Cancelled fallback returned a result.")
+        } catch is CancellationError {}
+        let rotation = try directory(root, "Video orientation")
+        func rotatedPath(_ name: String) -> String { rotation.appendingPathComponent(name).path }
+        try encode(["-display_rotation:v:0", "90", "-i", path("reference.mp4"),
+                    "-c:v", "copy", rotatedPath("rotated.mp4")])
+        try encode(["-i", rotatedPath("rotated.mp4"), "-c:v", "copy", rotatedPath("rotated.mkv")])
+        try encode(["-i", path("reference.mp4"), "-c:v", "copy", rotatedPath("upright.mkv")])
+        _ = try await QFVideoFrames.read(rotation.appendingPathComponent("rotated.mkv"),
+                                         size: (try fm.attributesOfItem(atPath: rotatedPath("rotated.mkv"))[.size] as? NSNumber)?.int64Value ?? 0)
+        let rotated = try await QFDuplicates.scan(rotation, similar: true)
+        try check(rotated.unreadableMedia == 0 && rotated.groups.count == 1, "Rotated video decoded")
+        try check(Set(rotated.groups[0].files.map { $0.url.lastPathComponent }) == ["rotated.mp4", "rotated.mkv"],
+                  "Compare display orientation")
+
+        let tagged = try directory(root, "Video color tags")
+        let taggedMP4 = tagged.appendingPathComponent("tagged.mp4")
+        let taggedMKV = tagged.appendingPathComponent("tagged.mkv")
+        try encode(["-i", path("reference.mp4"), "-vf", "scale=out_color_matrix=bt709",
+                    "-c:v", "libx264", "-threads", "1", "-colorspace", "bt709",
+                    "-color_primaries", "bt709", "-color_trc", "bt709", taggedMP4.path])
+        try encode(["-i", taggedMP4.path, "-c:v", "copy", taggedMKV.path])
+        _ = try await QFVideoFrames.read(taggedMKV,
+                                         size: (try fm.attributesOfItem(atPath: taggedMKV.path)[.size] as? NSNumber)?.int64Value ?? 0)
+        let colors = try await QFDuplicates.scan(tagged, similar: true)
+        try check(colors.unreadableMedia == 0 && colors.groups.count == 1 &&
+                  colors.groups[0].files.count == 2, "Compare tagged BT.709 video")
+        // The codec can carry the transfer even when the container has no
+        // tag. Compare SDR, but do not guess an HDR tone map.
+        for transfer in ["smpte2084", "arib-std-b67", "bt2020-10"] {
+            let file = tagged.appendingPathComponent("\(transfer).mkv")
+            try encode(["-i", taggedMP4.path, "-c:v", "libx264", "-threads", "1",
+                        "-colorspace", "bt2020nc", "-color_primaries", "bt2020",
+                        "-color_trc", transfer, "-x264-params",
+                        "colormatrix=bt2020nc:colorprim=bt2020:transfer=\(transfer)", file.path])
+            let video = try await MediaInfo.probe(file).video
+            let hdr = transfer != "bt2020-10"
+            try check(video?.color_transfer == transfer && video?.hdr == hdr, "Detect \(transfer) on BT.2020")
+            let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            var refused = false
+            do { _ = try await QFVideoFrames.read(file, size: Int64(bytes)) }
+            catch is QError { refused = true }
+            try check(refused == hdr, "Compare SDR only (\(transfer))")
+        }
+        print("Mixed video passed · MP4/MKV/AVI/WebM, color and middle-frame exclusions, size and cancellation")
     }
 
     static func colorPhoto(_ url: URL, _ rgb: (CGFloat, CGFloat, CGFloat), width: Int = 80) throws {
@@ -231,6 +388,7 @@ struct FileToolsTests {
         let dir = try directory(root, "sort")
         let redirect = try directory(root, "redirect")
         let music = try directory(dir, "Music")
+        let documents = try directory(dir, "Documents")
         try file(music, "track.mp3", "original")
         try file(dir, "track.mp3", "copy")
         try file(dir, "report.pdf", "work")
@@ -259,7 +417,7 @@ struct FileToolsTests {
         try check(!fm.fileExists(atPath: dir.appendingPathComponent("Photos").path), "Read-only preview")
         let historyURL = root.appendingPathComponent("undo/records.json")
         let history = QFHistory(file: historyURL)
-        let documents = try directory(dir, "Documents")
+        // The folder was previewed. One destination file appeared later.
         try file(documents, "later.pdf", "new occupant")
         try file(dir, "changed.txt", "changed after preview")
         try fm.createSymbolicLink(at: dir.appendingPathComponent("Archives"), withDestinationURL: redirect)
@@ -290,6 +448,112 @@ struct FileToolsTests {
         try verify(dir, "report.pdf", "work")
         try check(try await reopened.load().isEmpty, "Undo history clears")
         print("Preview, guarded move, restart, conflict and undo passed")
+    }
+
+    static func inheritedHistoryAccess(_ root: URL) async throws {
+        let parent = try directory(root, "Mock support")
+        try ACLFixture.allow(parent, inheritable: true)
+        let control = try directory(parent, "Control")
+        try check(try ACLFixture.present(control), "Expected an inherited sharing rule")
+        let scratch = try QOwnerAccess.makeScratch(in: parent)
+        defer { try? fm.removeItem(at: scratch) }
+        try check(scratch.deletingLastPathComponent().path == parent.path, "Unexpected scratch parent")
+        try check(try !ACLFixture.present(scratch), "Shared temporary directory")
+        let mode = try fm.attributesOfItem(atPath: scratch.path)[.posixPermissions] as? NSNumber
+        try check(mode?.intValue == 0o700, "Unexpected scratch permissions")
+        do {
+            try QOwnerAccess.makeDirectory(at: control)
+            throw QError("Reused an existing folder.")
+        } catch POSIXError.EEXIST {}
+        try check(try ACLFixture.present(control), "Changed sharing rules on an existing folder")
+        let folder = parent.appendingPathComponent("Sorter")
+        let journal = folder.appendingPathComponent("undo.json")
+        let history = QFHistory(file: journal)
+        let input = try directory(root, "Source")
+        try file(input, "Meeting.txt", "Agenda")
+        let plan = try QFSorter.preview(input, rules: QFRule.defaults).batch
+        try check(try await history.apply(plan, undo: false).completed == 1, "Move with a shared parent")
+        try check(try !ACLFixture.present(journal), "Exposed file paths in the undo history")
+        try check(try !ACLFixture.present(folder), "Shared undo history folder")
+        try check(try ACLFixture.present(parent), "Changed sharing rules on the parent")
+        guard let batch = try await history.load().first else { throw QError("Missing recovery batch.") }
+        try check(try await history.apply(batch, undo: true).completed == 1, "Undo with a shared parent")
+        try verify(input, "Meeting.txt", "Agenda")
+    }
+
+    static func historyPrivacy(_ root: URL) async throws {
+        let first = try directory(root, "History first")
+        let second = try directory(root, "History second")
+        let journal = root.appendingPathComponent("private/undo.json")
+        let history = QFHistory(file: journal)
+        for n in 0..<18 { try file(first, "file-\(n).txt", "file-\(n).txt") }
+        for name in ["a.txt", "b.txt", "c.txt"] { try file(second, name, name) }
+
+        let firstPreview = try QFSorter.preview(first, rules: QFRule.defaults)
+        let interrupted = Task.detached {
+            try await history.apply(firstPreview.batch, undo: false) { status in
+                if status.hasPrefix("Moving · 17 of") { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        let partial = try await interrupted.value
+        try check(partial.cancelled && partial.completed == 17, "Partial move is journaled")
+        let initial = try await history.load()
+        try check(initial.count == 1 && initial[0].moves.count == 17, "Partial recovery survives")
+        let fileMode = try fm.attributesOfItem(atPath: journal.path)[.posixPermissions] as? Int
+        let folderMode = try fm.attributesOfItem(atPath: journal.deletingLastPathComponent().path)[.posixPermissions] as? Int
+        try check(fileMode == 0o600 && folderMode == 0o700, "Private journal permissions")
+
+        let conflict = initial[0].moves[0].name
+        try file(first, conflict, "new occupant")
+        let partialUndo = try await history.apply(initial[0], undo: true)
+        try check(partialUndo.completed == 16 && partialUndo.failed == 1, "Partial undo retains conflicts")
+        do {
+            try await history.forget(initial)
+            throw QError("Stale confirmation accepted")
+        } catch let error as QError {
+            try check(error.message.contains("history changed"), "Changed recovery state retained")
+        }
+        let confirmed = try await history.load()
+        try check(confirmed.count == 1 && confirmed[0].moves.count == 1, "Unresolved move remains recoverable")
+
+        let destination = try directory(second, "Documents")
+        let secondPreview = try QFSorter.preview(second, rules: QFRule.defaults)
+        let occupied = destination.appendingPathComponent("b.txt")
+        try fm.createSymbolicLink(atPath: occupied.path, withDestinationPath: "missing")
+        let moved = try await history.apply(secondPreview.batch, undo: false)
+        try check(moved.completed == 2 && moved.failed == 1, "A new collision is refused")
+        try check(try fm.destinationOfSymbolicLink(atPath: occupied.path) == "missing", "Dangling link preserved")
+        try verify(second, "b.txt", "b.txt")
+
+        // A batch created after confirmation must remain available for undo.
+        let reopened = QFHistory(file: journal)
+        try await reopened.forget(confirmed)
+        let retained = try await reopened.load()
+        try check(retained.count == 1 && retained[0].id == secondPreview.batch.id, "Newer history retained")
+        try verify(first, "Documents/" + conflict, conflict)
+        try verify(first, conflict, "new occupant")
+        let undo = try await reopened.apply(retained[0], undo: true)
+        try check(undo.completed == 2 && undo.failed == 0, "Retained history can be undone")
+        try check(try await reopened.load().isEmpty, "Undo clears retained history")
+        for name in ["a.txt", "b.txt", "c.txt"] { try verify(second, name, name) }
+
+        let link = root.appendingPathComponent("linked-journal.json")
+        let untouched = try putJournalFixture(root)
+        try fm.createSymbolicLink(at: link, withDestinationURL: untouched)
+        let linked = QFHistory(file: link)
+        do {
+            _ = try await linked.load()
+            throw QError("Linked journal accepted")
+        } catch let error as QError {
+            try check(!error.message.contains("Linked journal accepted"), "Journal links are refused")
+        }
+        try verify(root, "untouched-journal.json", "[]")
+        print("Private journal permissions, partial recovery, confirmed forgetting and new collisions passed")
+    }
+
+    static func putJournalFixture(_ root: URL) throws -> URL {
+        try file(root, "untouched-journal.json", "[]")
+        return root.appendingPathComponent("untouched-journal.json")
     }
 
     static func interruption(_ root: URL) async throws {
@@ -330,8 +594,192 @@ struct FileToolsTests {
         print("Cancellation, partial undo and root identity checks passed")
     }
 
+    static func ruleContract() throws {
+        struct Vector: Decodable {
+            struct Rule: Decodable {
+                let folder, ext, words, exclude: String
+                let min_mb, days: Int
+                let ignore, enabled: Bool
+                let group: QFRule.Group
+
+                var native: QFRule {
+                    QFRule(enabled: enabled, folder: folder, extensions: ext, contains: words, exclude: exclude,
+                           minimumMB: min_mb, days: days, ignore: ignore, group: group)
+                }
+            }
+            let id, name, month: String
+            let rules: [Rule]
+            let size: Int64
+            let age: Int
+            let expected: String?
+        }
+        let url = URL(fileURLWithPath: "tests/fixtures/sorter.json")
+        let cases = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+        try check(!cases.isEmpty && cases.allSatisfy { !$0.id.isEmpty } &&
+                  Set(cases.map(\.id)).count == cases.count, "Missing or duplicate example")
+        for item in cases {
+            let rules = try item.rules.filter(\.enabled).map { try QFRule.Matcher($0.native) }
+            let ext = (item.name as NSString).pathExtension.lowercased()
+            let match = rules.first { $0.matches(item.name.lowercased(), ext, bytes: item.size, age: item.age) }
+            let folder = match?.ignore == true ? nil : match?.destination(ext: ext, month: item.month)
+            try check(folder == item.expected, item.id)
+        }
+        print("Shared sorter examples passed · \(cases.count)")
+    }
+
+    static func profiles() throws {
+        let legacy = Data(#"[{"id":"FEC9575D-2BBC-4AC5-976A-F78C3ECC3FEC","enabled":false,"folder":"Travel","extensions":"JPG","contains":"flight"}]"#.utf8)
+        var book = try QFRuleBook.load(Data(), legacy: legacy)
+        let original = book.selection
+        let name = book.name
+        try check(book.rules.count == 1 && book.rules[0].folder == "Travel" && !book.rules[0].enabled,
+                  "Migrate the previous rules without dropping disabled filters")
+        try check(book.rules[0].contains == "flight" && book.rules[0].minimumMB == 0 &&
+                  book.rules[0].days == 0 && book.rules[0].group == .none, "Migration defaults")
+        try check(!book.canName("", renaming: true) && !book.canName("A\nB", renaming: true), "Invalid profile")
+        book.add(name.uppercased(), copying: true)
+        try check(book.profiles.count == 1 && book.canName(name, renaming: true), "No duplicate names")
+        book.add("Archive", copying: true)
+        book.name = name
+        try check(book.name == "Archive", "Reject duplicate on rename")
+        book.name = "Älter"
+        book.rules[0].days = 5
+        book.rules[0].group = .year
+        book.rules[0].enabled = true
+        let copy = book.selection
+        book.selection = original
+        try check(book.rules[0].days == 0 && !book.rules[0].enabled, "Copy is independent")
+        book.add("Scratch", copying: false)
+        try check(book.rules.isEmpty, "New empty profile")
+        let encoder = JSONEncoder()
+        let saved = try encoder.encode(book)
+        var read = try QFRuleBook.load(saved, legacy: Data("invalid".utf8))
+        try check(read == book, "Persist empty profile and all rule types")
+        read.removeCurrent()
+        try check(read.selection == copy && read.name == "Älter" && read.rules[0].days == 5, "Select surviving profile")
+        read.removeCurrent()
+        read.removeCurrent()
+        try check(read.profiles.count == 1 && read.selection == original, "Keep at least one profile")
+        let previous = try QFRuleBook.load(Data(), legacy: Data("[]".utf8))
+        try check(previous.rules.isEmpty, "Preserve an intentionally empty legacy profile")
+        let future = Data(String(decoding: saved, as: UTF8.self)
+            .replacingOccurrences(of: #""version":1"#, with: #""version":2"#).utf8)
+        read.selection = UUID()
+        let invalid = try encoder.encode(read)
+        for data in [future, invalid, Data("invalid".utf8)] {
+            try check((try? QFRuleBook.load(data, legacy: legacy)) == nil, "Never silently replace an unreadable book")
+        }
+        try check((try? QFRuleBook.load(Data(), legacy: Data("invalid".utf8))) == nil, "Malformed legacy storage")
+    }
+
+    static func interruptedFiling(_ root: URL) throws {
+        // Recreate the state after a move when the user has renamed the
+        // destination. Both directories stay inside the disposable fixture.
+        let dir = try directory(root, "Resume filing")
+        for occupied in [false, true] {
+            let name = occupied ? "Notes" : "Journal"
+            let folder = try directory(dir, name)
+            let source = dir.appendingPathComponent("page.txt")
+            try file(dir, "page.txt", "original")
+            let preview = try QFSorter.preview(dir, rules: [QFRule(folder: name, extensions: "txt")])
+            let parent = try QFSorter.openRoot(preview.batch.root)
+            let child = try QFSorter.openRoot(preview.batch.root.appendingPathComponent(name))
+            defer { close(parent.fd); close(child.fd) }
+            try fm.moveItem(at: source, to: folder.appendingPathComponent("page.txt"))
+            let renamed = dir.appendingPathComponent(name + " (revised)")
+            try fm.moveItem(at: folder, to: renamed)
+            if occupied { try file(dir, "page.txt", "new") }
+            do {
+                _ = try QFSorter.confirm(preview.available[0], from: parent.fd, to: child.fd, expected: child.identity)
+                throw QError("Counted an interrupted move as complete.")
+            } catch is QFSorter.UnconfirmedMove {
+                try check(occupied, "An empty source name should be restored")
+                try verify(renamed, "page.txt", "original")
+            } catch let failure as QError {
+                try check(!occupied && failure.message.contains("destination folder changed"), "Unexpected filing error")
+                try check(try fm.contentsOfDirectory(atPath: renamed.path).isEmpty, "Interrupted move returned")
+            }
+            try verify(dir, "page.txt", occupied ? "new" : "original")
+            try fm.removeItem(at: source)
+        }
+    }
+
+    static func changedDestination(_ root: URL) async throws {
+        let dir = try directory(root, "Change destination")
+        try file(dir, "invoice.csv", "private")
+        let work = try directory(dir, "Work")
+        let old = dir.appendingPathComponent("Work before")
+        let rules = [QFRule(folder: "Work/Reports", extensions: "csv")]
+        let log = QFHistory(file: root.appendingPathComponent("swapped/records.json"))
+        let preview = try QFSorter.preview(dir, rules: rules)
+        try fm.moveItem(at: work, to: old)
+        _ = try directory(dir, "Work")
+        let moved = try await log.apply(preview.batch, undo: false)
+        try check(moved.failed == 1 && moved.completed == 0, "A replaced parent must not receive the file")
+        try check(try fm.contentsOfDirectory(atPath: work.path).isEmpty, "Do not create a child in a replacement")
+        try verify(dir, "invoice.csv", "private")
+        let plan = try QFSorter.preview(dir, rules: rules)
+        _ = try directory(work, "Reports")
+        let changed = try await log.apply(plan.batch, undo: false)
+        try check(changed.failed == 1 && changed.completed == 0, "The new leaf was never previewed")
+        try verify(dir, "invoice.csv", "private")
+        let fresh = try QFSorter.preview(dir, rules: rules)
+        try check(try await log.apply(fresh.batch, undo: false).completed == 1, "Confirm refreshed preview")
+        try check(try await log.apply(fresh.batch, undo: true).completed == 1, "Undo refreshed preview")
+    }
+
+    static func groupedRules(_ root: URL) async throws {
+        let dir = try directory(root, "Sort by date")
+        let now = Date()
+        let past = Date(timeIntervalSince1970: 1_700_000_000)
+        for name in ["Notes", "Plan.CSV", "draft.csv", "private.csv", "tiny.csv", "later.csv"] {
+            let item = dir.appendingPathComponent(name)
+            try Data(repeating: 7, count: name == "tiny.csv" ? 1 : 1_048_576).write(to: item)
+            try fm.setAttributes([.modificationDate: name == "later.csv" ? now.addingTimeInterval(86_400) : past],
+                                 ofItemAtPath: item.path)
+        }
+        let rules = [
+            QFRule(folder: "", extensions: "*", contains: "private", ignore: true),
+            QFRule(folder: "Work/Reports", extensions: "csv", exclude: "draft", minimumMB: 1, days: 1, group: .month),
+            QFRule(folder: "Other", extensions: "*", group: .type)
+        ]
+        let plan = try QFSorter.preview(dir, rules: rules)
+        let targets = Dictionary(uniqueKeysWithValues: plan.available.map { ($0.name, $0.folder) })
+        try check(targets == ["Plan.CSV": "Work/Reports/2023-11", "Notes": "Other", "draft.csv": "Other/csv",
+                              "tiny.csv": "Other/csv", "later.csv": "Other/csv"], "Metadata and first match")
+        let work = try directory(dir, "Work")
+        let link = work.appendingPathComponent("Reports")
+        let outside = try directory(root, "Elsewhere")
+        try fm.createSymbolicLink(at: link, withDestinationURL: outside)
+        let journal = QFHistory(file: root.appendingPathComponent("grouped/undo.json"))
+        let first = try await journal.apply(plan.batch, undo: false)
+        try check(first.completed == 4 && first.failed == 1, "Intermediate symlink refused")
+        try check(try fm.contentsOfDirectory(atPath: outside.path).isEmpty, "No folder created through a link")
+        try fm.removeItem(at: link)
+        let second = try QFSorter.preview(dir, rules: rules)
+        try check(try await journal.apply(second.batch, undo: false).completed == 1, "Month group created")
+        try check(try await journal.apply(second.batch, undo: true).completed == 1, "Undo nested move")
+        try check(try await journal.apply(plan.batch, undo: true).completed == 4, "Undo remaining groups")
+        for name in targets.keys { try check(fm.fileExists(atPath: dir.appendingPathComponent(name).path), name) }
+    }
+
     static func customRules(_ root: URL) async throws {
         let dir = try directory(root, "Sort selection")
+        for rule in [QFRule(folder: "All", extensions: "."),
+                     QFRule(folder: "All", extensions: " , ; ", contains: "draft"),
+                     QFRule(folder: "All", extensions: "txt", contains: ";,"),
+                     QFRule(folder: "All", extensions: "*.", contains: "photo"),
+                     QFRule(folder: "All", extensions: "jpg", exclude: ";,"),
+                     QFRule(folder: "All", extensions: "jpg", minimumMB: Int.max),
+                     QFRule(folder: "All", extensions: "*", days: -1)] {
+            try check((try? QFRule.Matcher(rule)) == nil, "A malformed filter must never widen a rule")
+        }
+        for path in ["/Outside", "Outside/", "x//y", "./y", "x/../y", "x/.Hidden", "x/a.app/b", "x/Bon:jour",
+                     "x/bad.bundle/y", "..\\y", "x/ \t/y", "x/..//\u{301}", "x/\u{0}c", "a/b/c/d/e/f/g/h/i"] {
+            try check(!QFSorter.validPath(path), "Reject \(path)")
+        }
+        try check(QFSorter.validPath("a/b/c/d/e/f/g/h") && !QFSorter.validPath("a/b/c/d/e/f/g/h", grouped: true),
+                  "Allow eight levels including the final grouping")
         let originals = ["Invoice #5 A.PDF": "invoice", "Steuer % März.csv": "tax", "Résumé.pdf": "CV",
                          "Document": "plain", "Still downloading.partial": "partial", ".secret.csv": "hidden"]
         for (name, value) in originals { try file(dir, name, value) }
@@ -417,6 +865,50 @@ struct FileToolsTests {
         throw QError("Fixture process missed the interruption point")
     }
 
+    // Two copies of the app can use the same journal. Run a second process
+    // between the first process's write-ahead plan and final commit.
+    static func competingWriter(_ root: URL) async throws {
+        guard root.lastPathComponent.hasPrefix("FileTools-") else { throw QError("Expected fixture root") }
+        let history = QFHistory(file: root.appendingPathComponent("Shared/undo.json"))
+        let second = try QFSorter.preview(root.appendingPathComponent("Second"), rules: QFRule.defaults).batch
+        let live = try await history.load()
+        try check(live.count == 1, "Missing write-ahead record")
+        var rejected = 0
+        do { try await history.forget(live) }
+        catch is QError { rejected += 1 }
+        do { _ = try await history.apply(second, undo: false) }
+        catch is QError { rejected += 1 }
+        try file(root, "contended", String(rejected))
+    }
+
+    static func simultaneous(_ root: URL) async throws {
+        let first = try directory(root, "First"), second = try directory(root, "Second")
+        try file(first, "one.txt", "1")
+        try file(second, "two.txt", "2")
+        let journal = root.appendingPathComponent("Shared/undo.json")
+        let history = QFHistory(file: journal)
+        let batch = try QFSorter.preview(first, rules: QFRule.defaults).batch
+        let result = try await history.apply(batch, undo: false) { _ in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            process.arguments = ["--competing-writer", root.path]
+            if (try? process.run()) != nil { process.waitUntilExit() }
+        }
+        try check(result.completed == 1 && result.warning == nil, "First move did not complete")
+        try verify(root, "contended", "2")
+        try verify(second, "two.txt", "2")
+        let next = QFHistory(file: journal)
+        let retry = try QFSorter.preview(second, rules: QFRule.defaults).batch
+        try check(try await next.apply(retry, undo: false).completed == 1, "Retry after unlock failed")
+        try check(try await history.load().count == 2, "Lost a batch from undo history")
+        for saved in try await next.load() {
+            try check(try await history.apply(saved, undo: true).completed == 1, "Could not undo both moves")
+        }
+        try verify(first, "one.txt", "1")
+        try verify(second, "two.txt", "2")
+        print("Competing writes refused, retry and undo passed in two processes")
+    }
+
     static func restart(_ root: URL) async throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
@@ -491,6 +983,10 @@ struct FileToolsTests {
 
     static func main() async throws {
         let args = CommandLine.arguments
+        if args.count == 3 && args[1] == "--competing-writer" {
+            try await competingWriter(URL(fileURLWithPath: args[2], isDirectory: true))
+            return
+        }
         if args.count == 3 && args[1] == "--interrupt-fixture" {
             try await interruptedChild(URL(fileURLWithPath: args[2], isDirectory: true))
             return
@@ -500,12 +996,22 @@ struct FileToolsTests {
         let root = try directory(scratch, "FileTools-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         try disk(root)
+        try diskAllocation(root)
         try largeMap(root)
-        try await duplicates(root, ffmpeg: args.count == 3 ? args[2] : nil)
+        // Generate samples with the same helper that will decode them.
+        try await duplicates(root, ffmpeg: args.count == 3 ? args[2] : Q.executable("ffmpeg")?.path)
         try await sorter(root)
+        try await historyPrivacy(root)
+        try await inheritedHistoryAccess(root)
         try await interruption(root)
+        try ruleContract()
+        try profiles()
+        try interruptedFiling(root)
+        try await changedDestination(root)
+        try await groupedRules(root)
         try await customRules(root)
         try await restart(root)
+        try await simultaneous(root)
         try await comparisonEdges(root)
         try await sameLengthChanges(root)
         try await browsing(root)

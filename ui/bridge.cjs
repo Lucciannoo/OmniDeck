@@ -24,6 +24,7 @@ function speakerReport(res,body){
   }catch{return reply(res,400)}
 }
 const watchers=new Set();
+let obsGeneration=0;
 let latest=0,fps=0,lastPreview=-Infinity;
 const arrivals=[];
 let jpegReason='';
@@ -55,7 +56,7 @@ function countArrival(){
 function publishOBS(image){
   frame=image;
   for(const res of watchers){
-    if(res.writableNeedDrain||res.destroyed)continue;
+    if(res.writableNeedDrain||res.writableEnded||res.destroyed)continue;
     res.write('--quantframe\r\nContent-Type: image/jpeg\r\nContent-Length: '+image.length+'\r\n\r\n');
     res.write(image);res.write('\r\n');
   }
@@ -71,16 +72,15 @@ function publish(image){
   }
 }
 // The Mac decoder consumes predictive pictures in order. Never discard an
-// individual delta frame. Fail back to independent JPEGs if decoding fails.
+// individual delta frame. After a gap, restart at an independent keyframe.
 let videoLive=false,videoFailed=false,videoSession=0;
 const waitingVideo=new Map(),snapshots=new Set();
-function resetVideo(){
+function resetVideo(discardThrough=latest){
   videoLive=videoFailed=false;
-  videoSession=(videoSession+1)>>>0;
   for(const finish of snapshots)finish(null);
   // A new camera can already have an out-of-order delta in flight when
   // the previous camera's delayed clear finally arrives.
-  for(const [previous,entry] of waitingVideo)if(previous<=latest)entry.finish(200);
+  for(const [previous,entry] of waitingVideo)if(previous<=discardThrough)entry.finish(200);
 }
 function snapshot(res){
   if(snapshots.size>=6)return reply(res,429);
@@ -108,7 +108,8 @@ function acceptVideo(req,res,bytes){
     offset+=size
   }
   if(!units.length)return reply(res,400);
-  if(videoFailed)return reply(res,415);
+  const reset=req.headers['x-reset']==='1';
+  if(reset&&(previous!==0||units[0].kind!==1))return reply(res,400);
   if(previous>latest){
     // Concurrent HTTPS requests can finish out of order on different sockets.
     if(waitingVideo.size>=3||waitingVideo.has(previous))return reply(res,429);
@@ -125,9 +126,12 @@ function acceptVideo(req,res,bytes){
     res.once('close',()=>{if(waitingVideo.get(previous)?.finish===finish)finish(409)});
     return
   }
+  if(videoFailed&&!reset)return reply(res,415);
   if(previous&&previous!==latest)return reply(res,409);
   if(!videoLive&&units[0].kind!==1)return reply(res,415);
   if(process.stdout.writableLength>1048576)return reply(res,429);
+  // Keep OBS connected. A later delta may already be waiting for this key.
+  if(reset)resetVideo(seq-1);
   if(!videoLive){
     jpegReason='';videoLive=true;frame=pendingPreview=null;
     videoSession=(videoSession+1)>>>0;
@@ -147,10 +151,39 @@ function acceptVideo(req,res,bytes){
   waitingVideo.get(seq)?.resume()
 }
 const limits = { deck:512, portal:0, speaker:0,  wificam:640000, wifimic:16384, clipboard:65536, second:0, touchpad:2048 };
+// WebKit checks AudioWorklet modules against script-src. Serve this fixed
+// processor from the paired microphone session instead of allowing blob scripts.
+const microphoneModule = `
+registerProcessor('pcm', class extends AudioWorkletProcessor {
+  constructor(){
+    super();
+    this.samples=new Float32Array(Math.round(sampleRate/50));
+    this.n=0;
+  }
+  process(inputs){
+    const channel=inputs[0]?.[0];
+    if(channel)for(const x of channel){
+      this.samples[this.n++]=x;
+      if(this.n===this.samples.length){
+        this.port.postMessage(this.samples);
+        this.n=0;
+      }
+    }
+    return true;
+  }
+});`;
 function reply(res, status, data='', type='text/plain; charset=utf-8'){
+  let policy="default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+  if(type.startsWith('text/html')){
+    const nonce=crypto.randomBytes(18).toString('base64url');
+    data=data.replace('<script>', '<script nonce="'+nonce+'">');
+    policy+="; script-src 'nonce-"+nonce+"'";
+    if(config.mode==='wifimic')policy+=" 'self'; worker-src 'self'";
+    policy+="; style-src 'unsafe-inline'; img-src 'self' blob:; media-src blob:; connect-src 'self'";
+  }
   res.writeHead(status, {'Content-Type':type, 'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer',
     'X-Content-Type-Options':'nosniff', 'X-Frame-Options':'DENY',
-    'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src 'self' blob:; media-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"});
+    'Content-Security-Policy':policy});
   res.end(data);
 }
 let tick=0,hits=0,entry,revision=0,deck=null;
@@ -183,16 +216,33 @@ function portal(req,res){
 // A new generation also prevents late writes from a previous codec switch.
 const mirrorPackets=[];
 let mirrorGeneration=0,mirrorCounter=0,mirrorGap=false,mirrorFailed=false,mirrorStarting=false;
+let mirrorLevel=0,mirrorProbe=0;
+let mirrorPaused=false;
 function selectMirror(video){
+  // A full-size first key can time out before we know the link speed.
+  // Start one step smaller and probe on existing GETs. After an overflow
+  // give the link longer to settle. Visibility changes only need a key.
+  const now=Date.now();
+  const maxLevel=(config.mirrorLevels||1)-1;
+  if(!video)mirrorLevel=0;
+  else if(!mirrorGeneration)mirrorLevel=Math.min(maxLevel,1);
+  else if(video==='1'&&!mirrorPaused){
+    if(mirrorFailed)return;
+    if(mirrorGap)mirrorLevel=Math.min(mirrorLevel+1,maxLevel);
+    else if(mirrorLevel&&now>=mirrorProbe&&mirrorPackets.length<=3)mirrorLevel--;
+    else return
+  }
+  mirrorProbe=now+(mirrorGap?15000:1500);
+  mirrorPaused=false;
   waiting?.(false);
   frame=null;
   mirrorPackets.length=0;
   mirrorGap=mirrorFailed=mirrorStarting=false;
   mirrorGeneration=video?++mirrorCounter:0;
-  send({mirror:mirrorGeneration})
+  send({mirror:mirrorGeneration,mirrorLevel})
 }
 function queueMirror(message){
-  if(!mirrorGeneration||mirrorGap||mirrorFailed)return;
+  if(mirrorPaused||!mirrorGeneration||mirrorGap||mirrorFailed)return;
   const [generation,kind,encoded]=message.split(':');
   if(Number(generation)!==mirrorGeneration||!encoded||!['1','2'].includes(kind))return;
   const data=Buffer.from(encoded,'base64');
@@ -250,6 +300,9 @@ function receive(req,res){
   if(mode==='portal'&&req.url.startsWith(portalPath))return portal(req,res);
   if(!req.url.startsWith(route))return done(404);
   const action=req.url.slice(route.length);
+  if(req.method==='GET'&&mode==='wifimic'&&approved&&action==='pcm.js'){
+    return done(200,microphoneModule,'text/javascript; charset=utf-8');
+  }
   const id=req.headers['x-quant'];
   if(req.method!=='POST'||req.headers.origin!==origin||typeof id!=='string'||!/^[a-f0-9]{32}$/.test(id))return done(403);
   if(action==='pair'&&!client){
@@ -273,8 +326,8 @@ function receive(req,res){
       const video=req.headers['x-video'];
       if(video){
         if(!config.videoMirror||!['1','key'].includes(video))return done(415);
-        if(!mirrorGeneration||video==='key'||mirrorGap)selectMirror(true)
-      }else if(mirrorGeneration)selectMirror(false)
+        selectMirror(video)
+      }else if(mirrorGeneration||mirrorPaused)selectMirror(false)
     }
     if((mode==='speaker'||mirrorGeneration||req.headers['x-revision']!==String(revision))&&deliver(res))return;
     if(req.headers['x-wait']==='1')return waitForMedia(res);
@@ -292,7 +345,10 @@ function receive(req,res){
     if(seq<=latest)return done(200);
     latest=seq;frame=pendingPreview=null;resetVideo();
     arrivals.length=0;fps=0;lastPreview=-Infinity;jpegReason='';
+    obsGeneration++;
     for(const res of watchers)res.end();
+    // The next camera can publish before Node emits close on the old responses.
+    watchers.clear();
     send({clear:true});return done(200)
   }
   const video=mode==='wificam'&&action==='video'&&config.binaryPreview;
@@ -335,6 +391,29 @@ function receive(req,res){
     done(200);
   });
 }
+// An MJPEG response can end cleanly, leaving its final picture in the
+// browser without an error event. A quick camera switch can also fall
+// entirely between status checks. Give each new stream a distinct URL.
+const obsPage=`<!doctype html>
+<style>body{background:black;margin:0}img{width:100%;height:100%;object-fit:contain;position:fixed;inset:0}</style>
+<img alt=""><script>
+const img=document.querySelector('img');
+const clear=()=>img.removeAttribute('src');
+img.onerror=clear;
+async function poll(){
+  try{
+    const r=await fetch(location.pathname+'/status');
+    const id=r.headers.get('X-Stream-Generation');
+    if(r.status!==200||!id)clear();
+    else{
+      const source=location.pathname+'/stream?g='+id;
+      if(img.getAttribute('src')!==source)img.src=source;
+    }
+  }catch{clear()}
+  setTimeout(poll,350);
+}
+poll();
+</script>`;
 function start(){
   const {ip,cert,key,mode}=config;
   if(!Object.hasOwn(limits,mode))process.exit(1);
@@ -352,15 +431,19 @@ function start(){
   const view='/'+crypto.randomBytes(24).toString('hex');
   const local=http.createServer((req,res)=>{
     if(req.headers.host!=='127.0.0.1:'+local.address().port||req.method!=='GET')return reply(res,404);
-    if(req.url===view)return reply(res,200,'<!doctype html><style>body{background:black;margin:0}img{width:100%;height:100%;object-fit:contain;position:fixed;inset:0}</style><img alt=""><script>const img=document.querySelector("img");function connect(){img.src=location.pathname+"/stream"}img.onerror=()=>{img.removeAttribute("src");setTimeout(connect,900)};connect();setInterval(async()=>{try{const r=await fetch(location.pathname+"/status");if(r.status===204){img.removeAttribute("src")}else if(!img.hasAttribute("src")){connect()}}catch{img.removeAttribute("src")}},750)</script>','text/html');
+    if(req.url===view)return reply(res,200,obsPage,'text/html');
     const fresh=arrivals.length&&performance.now()-arrivals.at(-1)<1500;
-    if(req.url===view+'/status')return reply(res,fresh&&(frame||videoLive)?200:204);
+    if(req.url===view+'/status'){
+      res.setHeader('X-Stream-Generation',String(obsGeneration));
+      return reply(res,fresh&&(frame||videoLive)?200:204);
+    }
     if(req.url===view+'/frame'&&!fresh)return reply(res,204);
-    if(req.url===view+'/stream'){
+    if(req.url===view+'/stream'||req.url===view+'/stream?g='+obsGeneration){
       if(watchers.size>=6)return reply(res,429);
       res.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=quantframe','Cache-Control':'no-store'});
       res.flushHeaders();
-      watchers.add(res);res.on('close',()=>watchers.delete(res));return;
+      const retire=()=>watchers.delete(res);
+      watchers.add(res);res.once('close',retire);res.once('error',retire);return;
     }
     if(req.url===view+'/frame'&&videoLive)return snapshot(res);
     if(req.url===view+'/frame')return frame?reply(res,200,frame,'image/jpeg'):reply(res,204);
@@ -373,9 +456,10 @@ lines.on('line',line=>{
   if(!config){config=msg;start();return}
   if(client&&msg.allow===code){approved=true;last=Date.now();send({ready:true})}
   if(approved&&videoLive&&msg.videoError===String(videoSession))videoFailed=true;
-  if(approved&&videoLive&&typeof msg.obsFrame==='string'&&msg.obsFrame.startsWith(videoSession+':')){
-    const jpeg=Buffer.from(msg.obsFrame.slice(msg.obsFrame.indexOf(':')+1),'base64');
-    publishOBS(jpeg);
+  const picture=msg.obsFrame??msg.obsSnapshot;
+  if(approved&&videoLive&&typeof picture==='string'&&picture.startsWith(videoSession+':')){
+    const jpeg=Buffer.from(picture.slice(picture.indexOf(':')+1),'base64');
+    if(msg.obsFrame)publishOBS(jpeg);
     for(const finish of snapshots)finish(jpeg)
   }
   if(approved&&msg.deck)deck=msg.deck;
@@ -392,12 +476,21 @@ lines.on('line',line=>{
   if(approved&&mirrorGeneration&&msg.mirrorError===String(mirrorGeneration)){
     mirrorFailed=true;waiting?.(true)
   }
-  if(approved&&config.mode==='second'&&!mirrorGeneration&&msg.frame){
+  if(approved&&config.mode==='second'&&!mirrorPaused&&!mirrorGeneration&&msg.frame){
     frame=Buffer.from(msg.frame,'base64');revision++;waiting?.(true)
   }
   if(approved&&typeof msg.text==='string'){text=msg.text;revision++}
 });
 lines.on('close',()=>process.exit());
-setInterval(()=>{if(Date.now()-last>(approved&&config?.mode!=='portal'?20000:180000))process.exit()},1000);
+setInterval(()=>{
+  const idle=Date.now()-last;
+  if(idle>(approved&&config?.mode!=='portal'?20000:180000))return process.exit();
+  // The Mac receiver long-polls even for a still picture. No request for
+  // several seconds means the page is hidden, frozen or no longer reachable.
+  if(approved&&config.mode==='second'&&config.videoMirror&&!mirrorPaused&&idle>=3000){
+    mirrorPaused=true;frame=null;mirrorPackets.length=0;
+    send({mirrorPaused:true})
+  }
+},1000);
 setTimeout(()=>process.exit(),7200000);
 

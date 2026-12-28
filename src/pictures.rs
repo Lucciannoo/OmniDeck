@@ -153,12 +153,15 @@ pub fn save(img: DynamicImage, path: &Path, ext: &str) -> Result<()> {
     }
 }
 
-pub fn qr(text: &str) -> Result<DynamicImage> {
+pub fn qr_symbol(text: &str) -> Result<qrcode::QrCode> {
     if text.trim().is_empty() {
         return Err("Zadej odkaz nebo text.".into());
     }
-    let qr =
-        qrcode::QrCode::new(text.as_bytes()).map_err(|_| "Text je pro QR kód příliš dlouhý.")?;
+    qrcode::QrCode::new(text.as_bytes()).map_err(|_| "Text je pro QR kód příliš dlouhý.".into())
+}
+
+pub fn qr(text: &str) -> Result<DynamicImage> {
+    let qr = qr_symbol(text)?;
     let width = qr.width() as u32;
     let scale = (1024 / (width + 8)).max(4);
     let side = (width + 8) * scale;

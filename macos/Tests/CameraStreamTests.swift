@@ -1,6 +1,6 @@
 // Measure arrivals, never the FPS reported by the sender. No camera, microphone,
 // screen capture, on-screen window, external network or OBS installation needed.
-// Build with Shared.swift and Bridge*.swift. -D ALPHA2_BASELINE runs the earlier
+// Run with python3 macos/test.py QUANT.app --only CameraStreamTests. -D ALPHA2_BASELINE runs the earlier
 // published-preview API and reports its measurements without enforcing new targets.
 // -D CAMERA_VIDEO_TESTS shares these helpers with CameraVideoTests.swift.
 import AppKit
@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) * 1e-9 }
 
 func check(_ condition: Bool, _ why: String) throws {
-    if !condition { throw QError(why) }
+    if !condition { throw QError(verbatim: why) }
 }
 
 func ms(_ seconds: Double) -> String { String(format: "%.1f", seconds * 1000) }
@@ -135,12 +135,20 @@ final class Log: @unchecked Sendable {
 
 // Keep both sides of the test on loopback. Only the ephemeral certificate
 // fingerprint supplied through the child pipe is trusted for this session.
-private final class CameraTLS: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class CameraTLS: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let fingerprint: String
     init(_ fingerprint: String) { self.fingerprint = fingerprint }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let credential = credential(for: challenge) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, credential)
+    }
+
+    func credential(for challenge: URLAuthenticationChallenge) -> URLCredential? {
         let space = challenge.protectionSpace
         guard space.host == BridgeLAN.loopback, let trust = space.serverTrust,
               SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
@@ -149,11 +157,8 @@ private final class CameraTLS: NSObject, URLSessionTaskDelegate, @unchecked Send
                   .joined(separator: ":") == fingerprint,
               SecTrustSetAnchorCertificates(trust, [cert] as CFArray) == errSecSuccess,
               SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
-              SecTrustEvaluateWithError(trust, nil) else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
+              SecTrustEvaluateWithError(trust, nil) else { return nil }
+        return URLCredential(trust: trust)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -189,7 +194,7 @@ final class Phone: @unchecked Sendable {
     }
 
     @discardableResult
-    func request(_ action: String, sequence: Int, bytes: Data? = nil, previous: Int? = nil,
+    func request(_ action: String, sequence: Int, bytes: Data? = nil, previous: Int? = nil, reset: Bool = false,
                  expecting: [Int] = [200]) async throws -> (status: Int, body: Data) {
         var request = URLRequest(url: base.appendingPathComponent(action))
         request.httpMethod = "POST"
@@ -198,6 +203,7 @@ final class Phone: @unchecked Sendable {
         request.setValue(String(repeating: "d", count: 32), forHTTPHeaderField: "X-QUANT")
         if sequence > 0 { request.setValue(String(sequence), forHTTPHeaderField: "X-Sequence") }
         if let previous { request.setValue(String(previous), forHTTPHeaderField: "X-Previous") }
+        if reset { request.setValue("1", forHTTPHeaderField: "X-Reset") }
         if bytes != nil {
             request.setValue(action == "video" ? "application/octet-stream" : "image/jpeg",
                              forHTTPHeaderField: "Content-Type")
@@ -314,7 +320,8 @@ final class MJPEG: @unchecked Sendable {
             }
             let at = now()
             try consume(buffer.prefix(length), at)
-            buffer.removeFirst(length + 2)
+            // Keep this independent observer bounded through a full session.
+            buffer = Data(buffer.dropFirst(length + 2))
         }
     }
 }
@@ -417,9 +424,9 @@ struct CameraStreamTests {
         let log = Log(height: height, frames: frames)
         let controller = BridgeSession()
         defer { controller.stop() }
-        controller.start(BridgeSelection(mode: "wificam", ip: "127.0.0.1", display: 0, route: 0, typing: false))
+        controller.start(BridgeSelection(mode: .camera, ip: "127.0.0.1", route: 0, typing: false))
         try await wait("pairing URL") { controller.phase != .preparing }
-        guard controller.phase == .scanning, let url = URL(string: controller.obs) else { throw QError(controller.message) }
+        guard controller.phase == .scanning, let url = URL(string: controller.obs) else { throw QError(verbatim: controller.message) }
         let phone = try Phone(controller.address, pin: controller.fingerprint)
         defer { phone.session.invalidateAndCancel() }
         let code = try await phone.post("pair")
@@ -536,7 +543,7 @@ struct CameraStreamTests {
 
     @MainActor static func main() async {
         guard Q.executable("node") != nil else {
-            print("Node.js is optional in minimal builds. Camera throughput checks skipped.")
+            print("SKIP suite · Camera throughput requires Node.js.")
             return
         }
         do {

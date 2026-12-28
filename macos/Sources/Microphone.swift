@@ -1,9 +1,9 @@
 import AVFoundation
 import AudioToolbox
 import CoreAudio
-import SwiftUI
+import Darwin
+import Foundation
 import Synchronization
-import UniformTypeIdentifiers
 
 struct MicTuning: Equatable, Sendable {
     var gain: Float = 0
@@ -17,17 +17,23 @@ struct MicTuning: Equatable, Sendable {
     var volume: Float = 25
 }
 
-private enum MicWAV {
+enum MicWAV {
     static func format(channels: AVAudioChannelCount) throws -> AVAudioFormat {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: channels)
         else { throw QError("Could not configure 48 kHz audio.") }
         return format
     }
 
-    static func create(at url: URL, format: AVAudioFormat) throws -> AVAudioFile {
-        guard !FileManager.default.fileExists(atPath: url.path) else {
+    static func requireAvailable(_ url: URL) throws {
+        var item = stat()
+        guard lstat(url.path, &item) != 0 else {
             throw QError("The destination already exists. Choose another file name.")
         }
+        guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    /// The caller owns a private temporary directory. Never pass a user-entered path.
+    static func create(at url: URL, format: AVAudioFormat) throws -> AVAudioFile {
         return try AVAudioFile(forWriting: url, settings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: format.sampleRate,
@@ -39,11 +45,84 @@ private enum MicWAV {
         ])
     }
 
+    static func verify(_ url: URL, frames: Int64, channels: AVAudioChannelCount) throws {
+        let file = try AVAudioFile(forReading: url)
+        defer { file.close() }
+        guard frames > 0, file.length == frames, file.fileFormat.sampleRate == 48_000,
+              file.fileFormat.channelCount == channels, file.fileFormat.commonFormat == .pcmFormatInt16 else {
+            throw QError("The recorded WAV could not be verified.")
+        }
+    }
+
     static func checkLength(_ frames: Int64, channels: AVAudioChannelCount) throws {
         guard frames > 0 else { throw QError("No audio to save.") }
         guard frames < (Int64(UInt32.max) - 65_536) / (2 * Int64(channels)) else {
             throw QError("This recording reaches the 4 GB WAV limit. Use a shorter take.")
         }
+    }
+}
+
+/// A bounded file preview stays in memory, including while it is being rendered.
+/// The output is a standard little-endian 16-bit PCM WAV.
+private struct MicPreviewWAV {
+    private static let headerBytes = 44
+    private static let maxPCM = 8 * 1_024 * 1_024
+    private let channels: AVAudioChannelCount
+    private var wav: Data
+
+    init(channels: AVAudioChannelCount, expectedFrames: Int64) {
+        self.channels = channels
+        // Grow one buffer only when the model produces more than expected.
+        // Reallocating long samples in small blocks retained pages across previews.
+        let bytes = min(Self.maxPCM, Int(expectedFrames) * Int(channels) * 2)
+        wav = Data(capacity: Self.headerBytes + bytes)
+        wav.count = Self.headerBytes
+    }
+
+    mutating func append(_ buffer: AVAudioPCMBuffer) throws {
+        guard buffer.format.sampleRate == 48_000, buffer.format.channelCount == channels,
+              !buffer.format.isInterleaved, let planes = buffer.floatChannelData else {
+            throw QError("Could not allocate an audio buffer.")
+        }
+        let frames = Int(buffer.frameLength)
+        let count = frames * Int(channels) * 2
+        // 20 seconds of stereo, plus echo or a longer model response.
+        // Keep a hard cap even if the upstream preview limits change.
+        guard count <= Self.headerBytes + Self.maxPCM - wav.count else {
+            throw QError("The audio preview is too large. Try a shorter clip.")
+        }
+        var pcm = [Int16](repeating: 0, count: frames * Int(channels))
+        for frame in 0..<frames {
+            for channel in 0..<Int(channels) {
+                let sample = planes[channel][frame]
+                let value = sample.isFinite ? min(1, max(-1, sample)) : 0
+                pcm[frame * Int(channels) + channel] = Int16(clamping: Int((value * 32768).rounded())).littleEndian
+            }
+        }
+        pcm.withUnsafeBytes { wav.append(contentsOf: $0) }
+    }
+
+    mutating func finish() throws -> Data {
+        let count = wav.count - Self.headerBytes
+        guard count > 0 else { throw QError("No audio to save.") }
+        var header = Data("RIFF".utf8)
+        func add<T: FixedWidthInteger>(_ value: T) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { header.append(contentsOf: $0) }
+        }
+        add(UInt32(36 + count))
+        header.append(contentsOf: "WAVEfmt ".utf8)
+        add(UInt32(16))
+        add(UInt16(1))
+        add(UInt16(channels))
+        add(UInt32(48_000))
+        add(UInt32(48_000 * channels * 2))
+        add(UInt16(channels * 2))
+        add(UInt16(16))
+        header.append(contentsOf: "data".utf8)
+        add(UInt32(count))
+        wav.replaceSubrange(0..<Self.headerBytes, with: header)
+        return wav
     }
 }
 
@@ -154,12 +233,20 @@ final class MicChain {
         return time
     }
 
-    func observe(_ take: MicTake) throws {
+    func observe(_ take: MicTake, calibrate: Bool = false) throws {
         guard capture == nil else { throw QError("The input is already being monitored.") }
-        let buffer = try MicCaptureBuffer(take: take)
-        let context = Unmanaged.passUnretained(buffer).toOpaque()
-        guard AudioUnitAddRenderNotify(limiter.audioUnit, micPostRender, context) == noErr else {
-            throw QError("Could not start the audio meter.")
+        let buffer = try MicCaptureBuffer(take: take, calibrate: calibrate)
+        if calibrate {
+            // The input mixer precedes the EQ and limiter. Collect complete
+            // pre-gain blocks using the same queue as the recording meter.
+            input.installTap(onBus: 0, bufferSize: 4096, format: nil) { samples, _ in
+                buffer.appendInput(samples)
+            }
+        } else {
+            let context = Unmanaged.passUnretained(buffer).toOpaque()
+            guard AudioUnitAddRenderNotify(limiter.audioUnit, micPostRender, context) == noErr else {
+                throw QError("Could not start the audio meter.")
+            }
         }
         capture = buffer
     }
@@ -169,7 +256,11 @@ final class MicChain {
     /// The caller stops the engine first. No render callback can then race the last write.
     @discardableResult func stopObserving() -> MicReading? {
         guard let buffer = capture else { return nil }
-        AudioUnitRemoveRenderNotify(limiter.audioUnit, micPostRender, Unmanaged.passUnretained(buffer).toOpaque())
+        if buffer.measuringInput {
+            input.removeTap(onBus: 0)
+        } else {
+            AudioUnitRemoveRenderNotify(limiter.audioUnit, micPostRender, Unmanaged.passUnretained(buffer).toOpaque())
+        }
         capture = nil
         return buffer.drain()
     }
@@ -184,10 +275,38 @@ enum MicModelPreview: Int, CaseIterable, Sendable {
 /// Manual rendering is configured before the engine's I/O nodes are accessed.
 /// A file preview never opens an input device or requests recording permission.
 actor MicRenderer {
+    func export(input: URL, folder: URL, tuning: MicTuning, model: MicAI?,
+                progress: @Sendable (Double) -> Void) throws -> URL {
+        try Task.checkCancellation()
+        let suffix = model == nil ? "-voice" : "-w-okada"
+        let output = try Q.uniqueOutput(input.deletingPathExtension().lastPathComponent + suffix,
+                                        ext: "wav", in: folder)
+        try render(input: input, output: output, tuning: tuning, preview: false, model: model, progress: progress)
+        return output
+    }
+
     func render(input: URL, output: URL, tuning: MicTuning, preview: Bool, model: MicAI? = nil,
                 modelPreview: MicModelPreview = .quick,
                 progress: @Sendable (Double) -> Void = { _ in }) throws {
+        _ = try process(input: input, output: output, tuning: tuning, preview: preview, model: model,
+                        modelPreview: modelPreview, progress: progress)
+    }
+
+    func preview(input: URL, tuning: MicTuning, model: MicAI? = nil,
+                 modelPreview: MicModelPreview = .quick,
+                 progress: @Sendable (Double) -> Void = { _ in }) throws -> Data {
+        guard let data = try process(input: input, output: nil, tuning: tuning, preview: true, model: model,
+                                     modelPreview: modelPreview, progress: progress) else {
+            throw QError("No audio to save.")
+        }
+        return data
+    }
+
+    private func process(input: URL, output: URL?, tuning: MicTuning, preview: Bool, model: MicAI?,
+                         modelPreview: MicModelPreview,
+                         progress: @Sendable (Double) -> Void) throws -> Data? {
         try Task.checkCancellation()
+        if let output { try MicWAV.requireAvailable(output) }
         let file = try AVAudioFile(forReading: input)
         let source = file.processingFormat
         guard file.length > 0, (1...2).contains(source.channelCount),
@@ -233,11 +352,16 @@ actor MicRenderer {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: block) else {
             throw QError("Could not allocate an audio buffer.")
         }
-        let destination = try MicWAV.create(at: output, format: outputFormat)
-        var complete = false
-        defer {
-            destination.close()
-            if !complete { try? FileManager.default.removeItem(at: output) }
+        let stage = try output.map { try QExportStage(in: $0.deletingLastPathComponent(), access: .ownerOnly) }
+        let wav = stage?.workspace.appendingPathComponent("audio.wav")
+        let destination = try wav.map { try MicWAV.create(at: $0, format: outputFormat) }
+        var memory = output == nil ? MicPreviewWAV(channels: outputFormat.channelCount, expectedFrames: length) : nil
+        var closed = false
+        defer { if !closed { destination?.close() } }
+
+        func write(_ buffer: AVAudioPCMBuffer) throws {
+            if let destination { try destination.write(from: buffer) }
+            else { try memory?.append(buffer) }
         }
 
         // Flush the processors' startup delay before writing, preserving the end of the take.
@@ -268,9 +392,9 @@ actor MicRenderer {
                 try model.process(buffer, into: converted, sequence: sequence)
                 modelFrames += Int64(converted.frameLength)
                 try MicWAV.checkLength(modelFrames, channels: 1)
-                try destination.write(from: converted)
+                try write(converted)
             } else {
-                try destination.write(from: buffer)
+                try write(buffer)
             }
             written += Int64(buffer.frameLength)
             let percent = Int(100 * written / length)
@@ -280,7 +404,14 @@ actor MicRenderer {
             }
         }
         try Task.checkCancellation()
-        complete = true
+        if let destination, let wav, let stage, let output {
+            destination.close()
+            closed = true
+            try MicWAV.verify(wav, frames: model == nil ? written : modelFrames, channels: outputFormat.channelCount)
+            _ = try stage.publish(wav, to: output)
+            return nil
+        }
+        return try memory?.finish()
     }
 }
 
@@ -288,23 +419,58 @@ struct MicReading: Sendable {
     var peakDB: Double = -80
     var seconds: Double = 0
     var error: String?
+    var calibration: MicGainSample? = nil
 }
 
 /// The live engine drains audio to disk on its own actor, away from the render thread.
 final class MicTake: @unchecked Sendable {
     private let lock = NSLock()
+    private let write: (AVAudioFile, AVAudioPCMBuffer) throws -> Void
     private var file: AVAudioFile?
+    private var stage: CaptureRecordingStage?
+    private var identity: stat?
+    private var destination: URL?
     private var frames: Int64 = 0
     private var paused = false
     private var failure: String?
+    private var writeFailed = false
+
+    init(write: @escaping (AVAudioFile, AVAudioPCMBuffer) throws -> Void = { try $0.write(from: $1) }) {
+        self.write = write
+    }
+
+    private static func recoveryError(_ detail: String) -> QError {
+        QError("The recording could not be saved. Check for interrupted recordings. \(detail)")
+    }
 
     func begin(at url: URL) throws {
         try lock.withLock {
             guard file == nil else { throw QError("A recording is already in progress.") }
-            file = try MicWAV.create(at: url, format: MicWAV.format(channels: 1))
+            try MicWAV.requireAvailable(url)
+            let stage = try CaptureRecordingStage(output: url.deletingLastPathComponent(), kind: .microphone)
+            let identity = try stage.reserveRecording()
+            do {
+                let writer = try MicWAV.create(at: stage.recording, format: MicWAV.format(channels: 1))
+                do {
+                    guard try stage.recordingIdentity(matching: identity) != nil else {
+                        throw QError("The private recording file changed before recording started.")
+                    }
+                } catch {
+                    writer.close()
+                    throw error
+                }
+                file = writer
+                self.stage = stage
+                self.identity = identity
+                destination = url
+            } catch {
+                stage.removeOriginal(ifUnchanged: identity)
+                throw error
+            }
             frames = 0
             paused = false
             failure = nil
+            writeFailed = false
         }
     }
 
@@ -326,7 +492,12 @@ final class MicTake: @unchecked Sendable {
                     }
                     let end = frames + Int64(buffer.frameLength)
                     try MicWAV.checkLength(end, channels: 1)
-                    try file.write(from: buffer)
+                    do { try write(file, buffer) }
+                    catch {
+                        // A failed write can still have written part of its buffer.
+                        writeFailed = true
+                        throw error
+                    }
                     frames = end
                 } catch {
                     failure = error.localizedDescription
@@ -339,17 +510,48 @@ final class MicTake: @unchecked Sendable {
 
     func finish() throws -> (url: URL?, error: String?) {
         try lock.withLock {
-            guard let file else { return (nil, nil) }
-            let url = file.url
+            guard let file, let stage, let identity, let destination else { return (nil, nil) }
             file.close()
             self.file = nil
+            self.stage = nil
+            self.identity = nil
+            self.destination = nil
             guard frames > 0 else {
-                try? FileManager.default.removeItem(at: url)
-                throw QError(failure ?? "No samples were recorded. Check the input and try a longer take.")
+                if writeFailed { throw Self.recoveryError(failure ?? "") }
+                // Closing an empty WAV still writes a header. Compare against
+                // the closed file and only discard a take with no audio.
+                if let closed = try? stage.recordingIdentity(matching: identity),
+                   let wav = try? AVAudioFile(forReading: stage.recording) {
+                    let empty = wav.length == 0
+                    wav.close()
+                    if empty { stage.removeOriginal(ifUnchanged: closed) }
+                }
+                if let failure { throw QError(verbatim: failure) }
+                throw QError("No samples were recorded. Check the input and try a longer take.")
             }
-            // A pause may already have drained the failing block. Return the
-            // error with the partial recording even if no more blocks arrive.
-            return (url, failure)
+            do {
+                guard try stage.recordingIdentity(matching: identity) != nil else {
+                    throw QError("The private recording file changed before it could be saved.")
+                }
+                try MicWAV.verify(stage.recording, frames: frames, channels: 1)
+                if try stage.publish(stage.recording, to: destination, ifUnchanged: identity) {
+                    return (destination, failure)
+                }
+                // A file appeared at the requested destination during the take.
+                // Publish under a fresh name without replacing it.
+                for _ in 0..<3 {
+                    let alternative = destination.deletingLastPathComponent().appendingPathComponent(
+                        destination.deletingPathExtension().lastPathComponent + "-" + UUID().uuidString + ".wav")
+                    if try stage.publish(stage.recording, to: alternative, ifUnchanged: identity) {
+                        return (alternative, failure)
+                    }
+                }
+                throw QError("The destination already exists. Choose another file name.")
+            } catch {
+                // Keep the staged file private for manual recovery, including
+                // recordings whose WAV header could not be finalized.
+                throw Self.recoveryError(error.localizedDescription)
+            }
         }
     }
 }
@@ -373,8 +575,13 @@ private final class MicCaptureBuffer {
     private let failed = Atomic<Bool>(false)
     private let block: AVAudioPCMBuffer
     private let take: MicTake
+    let measuringInput: Bool
+    // Only the reader touches the accumulator. The tap only copies samples.
+    private var measurement: MicGainBlocks?
 
-    init(take: MicTake) throws {
+    init(take: MicTake, calibrate: Bool) throws {
+        measuringInput = calibrate
+        if calibrate { measurement = MicGainBlocks() }
         let format = try MicWAV.format(channels: 1)
         guard let block = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else {
             throw QError("Could not allocate a recording buffer.")
@@ -386,6 +593,15 @@ private final class MicCaptureBuffer {
     }
 
     deinit { samples.deallocate() }
+
+    func appendInput(_ block: AVAudioPCMBuffer) {
+        guard block.format.sampleRate == 48_000, block.format.commonFormat == .pcmFormatFloat32,
+              block.format.channelCount == 1 else {
+            failed.store(true, ordering: .releasing)
+            return
+        }
+        append(block.mutableAudioBufferList, frames: Int(block.frameLength), silent: false)
+    }
 
     // Real-time path. No file I/O, allocation, locks, UI calls or task scheduling.
     func append(_ list: UnsafeMutablePointer<AudioBufferList>?, frames: Int, silent: Bool) {
@@ -422,14 +638,33 @@ private final class MicCaptureBuffer {
             block.floatChannelData![0].update(from: samples.advanced(by: offset), count: count)
             index += count
             reader.store(index, ordering: .releasing)
+            measurement?.append(UnsafeBufferPointer(start: block.floatChannelData![0], count: count))
             var next = take.consume(block)
             next.peakDB = max(reading?.peakDB ?? -80, next.peakDB)
             reading = next
         }
         if failed.load(ordering: .acquiring) {
-            return MicReading(error: "The input format changed or the recording buffer filled. Check the device and available disk space.")
+            return MicReading(error: String(localized: "The input format changed or the recording buffer filled. Check the device and available disk space."))
+        }
+        if let m = measurement, reading != nil {
+            if m.invalid {
+                return MicReading(error: String(localized: "The input format changed during gain measurement. Try again."))
+            }
+            reading?.seconds = Double(m.filled) / 100
+            if m.filled == MicGainBlocks.count {
+                reading?.calibration = MicGainSample(blocks: m.blocks, peak: m.peak)
+                measurement = nil
+            }
         }
         return reading
+    }
+}
+
+enum MicInputRequest: Equatable, Sendable {
+    case meter, measureGain, record(String)
+    var recordingStem: String? {
+        if case .record(let stem) = self { return stem }
+        return nil
     }
 }
 
@@ -455,7 +690,7 @@ actor MicLiveEngine {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    func start(device: AudioDeviceID, voice: Bool, tuning: MicTuning, record: String?,
+    func start(device: AudioDeviceID, voice: Bool, tuning: MicTuning, request: MicInputRequest,
                update: @escaping @Sendable (MicReading) -> Void) throws {
         try Task.checkCancellation()
         guard engine == nil else { throw QError("The microphone is already active.") }
@@ -470,15 +705,15 @@ actor MicLiveEngine {
               output.channelCount > 0, output.sampleRate > 0 else {
             throw QError("Choose a working input and output in System Settings → Sound.")
         }
-        let destination = try record.map { try Q.uniqueOutput($0, ext: "wav") }
+        let destination = try request.recordingStem.map { try Q.uniqueOutput($0, ext: "wav") }
         try start(engine: newEngine, source: input, format: source, voice: voice, tuning: tuning,
-                  destination: destination, update: update)
+                  destination: destination, calibrate: request == .measureGain, update: update)
     }
 
     // Keep hardware discovery separate from the audio graph and recording lifecycle.
     // Tests feed a player node on an offline engine without constructing an input node.
     func start(engine newEngine: AVAudioEngine, source: AVAudioNode, format sourceFormat: AVAudioFormat,
-               voice: Bool, tuning: MicTuning, destination: URL?,
+               voice: Bool, tuning: MicTuning, destination: URL?, calibrate: Bool = false,
                update: @escaping @Sendable (MicReading) -> Void) throws {
         try Task.checkCancellation()
         guard engine == nil else { throw QError("The microphone is already active.") }
@@ -489,7 +724,7 @@ actor MicLiveEngine {
         let freshTake = MicTake()
         if let destination { try freshTake.begin(at: destination) }
         do {
-            try newChain.observe(freshTake)
+            try newChain.observe(freshTake, calibrate: calibrate)
             try Task.checkCancellation()
             // AVFAudio may raise an Objective-C exception instead of returning
             // an NSError while validating a hardware input graph.
@@ -512,7 +747,7 @@ actor MicLiveEngine {
         }
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
                                                            object: newEngine, queue: nil) { _ in
-            update(MicReading(error: "The audio device changed. Check your headphones and restart the input."))
+            update(MicReading(error: String(localized: "The audio device changed. Check your headphones and restart the input.")))
         }
     }
 
@@ -533,7 +768,7 @@ actor MicLiveEngine {
             throw QError("The input stopped. Restart it before recording.")
         }
         // Discard the metering-only audio that predates the Record action.
-        if let issue = chain?.drain()?.error { throw QError(issue) }
+        if let issue = chain?.drain()?.error { throw QError(verbatim: issue) }
         try take.begin(at: url)
     }
 
@@ -556,491 +791,5 @@ actor MicLiveEngine {
         defer { take = nil }
         let saved = try take?.finish()
         return (saved?.url, saved?.error ?? last?.error)
-    }
-}
-
-private enum MicActivity {
-    case idle, starting, metering, recording, paused, stopping, rendering, playing, exporting
-    var live: Bool { self == .metering || self == .recording || self == .paused }
-    var capturing: Bool { self == .recording || self == .paused }
-    var fileBusy: Bool { self == .rendering || self == .playing || self == .exporting }
-}
-
-@MainActor
-private final class MicController: ObservableObject {
-    // Keep sessions in the quit gate while a view is disappearing and its WAV is still closing.
-    private static var active: [ObjectIdentifier: MicController] = [:]
-    static func prepareForQuit() async {
-        let controllers = Array(active.values)
-        for controller in controllers { controller.stop() }
-        for controller in controllers { await controller.job?.value }
-    }
-
-    let id: String
-    @Published var tuning: MicTuning
-    @Published var devices: [MicInput] = []
-    @Published var device: AudioDeviceID = 0
-    @Published var useFile = false
-    @Published var useModel = false
-    @Published var modelPort = "18888"
-    @Published var modelPreview: MicModelPreview = .quick
-    var modelFile: Bool { id == "voice" && useFile && useModel }
-    @Published var source: URL?
-    @Published var result: URL?
-    @Published var error: String?
-    @Published var reading = MicReading()
-    @Published var activity: MicActivity = .idle {
-        didSet {
-            if activity == .idle { Self.active.removeValue(forKey: ObjectIdentifier(self)) }
-            else if oldValue == .idle { Self.active[ObjectIdentifier(self)] = self }
-        }
-    }
-    @Published var progress = 0.0
-    private let live = MicLiveEngine()
-    private let renderer = MicRenderer()
-    private var job: Task<Void, Never>?
-    private var session = UUID()
-
-    init(id: String) {
-        self.id = id
-        tuning = MicTuning(lowCut: id == "narration", level: id == "narration")
-    }
-
-    var stem: String {
-        switch id {
-        case "voice": return "Voice"
-        case "narration": return "Narration"
-        default: return "Microphone"
-        }
-    }
-
-    func refresh() async {
-        let inputs = await live.devices()
-        guard activity == .idle else { return }
-        if !inputs.contains(where: { $0.id == device }) { device = 0 }
-        devices = inputs
-    }
-
-    func start(record: Bool) {
-        let running = activity == .metering
-        guard activity == .idle || (running && record) else { return }
-        error = nil
-        if !running {
-            session = UUID()
-            reading = MicReading()
-        }
-        let token = session
-        activity = .starting
-        job = Task { [self] in
-            do {
-                try Task.checkCancellation()
-                if running {
-                    try await live.beginTake(stem: stem)
-                } else {
-                    let allowed: Bool
-                    switch AVCaptureDevice.authorizationStatus(for: .audio) {
-                    case .authorized: allowed = true
-                    case .notDetermined: allowed = await AVCaptureDevice.requestAccess(for: .audio)
-                    default: allowed = false
-                    }
-                    try Task.checkCancellation()
-                    guard allowed else {
-                        throw QError("Allow QUANT to use the microphone in System Settings → Privacy & Security → Microphone.")
-                    }
-                    try await live.start(device: device, voice: id == "voice", tuning: tuning,
-                                         record: record ? stem : nil) { [weak self] reading in
-                        Task { @MainActor in
-                            guard let self, self.session == token else { return }
-                            if let failure = reading.error { self.stop(reason: failure) }
-                            else { self.reading = reading }
-                        }
-                    }
-                }
-                try Task.checkCancellation()
-                if record { result = nil }
-                activity = record ? .recording : .metering
-            } catch {
-                guard session == token else { return }
-                self.error = error.localizedDescription
-                activity = running ? .metering : .idle
-            }
-        }
-    }
-
-    func setPaused(_ value: Bool) {
-        guard activity.capturing else { return }
-        activity = value ? .paused : .recording
-        let token = session
-        Task {
-            if let error = await live.pause(value), session == token { stop(reason: error) }
-        }
-    }
-
-    func apply() {
-        guard activity.live else { return }
-        let token = session
-        Task {
-            do { try await live.apply(tuning) }
-            catch { if token == session { stop(reason: error.localizedDescription) } }
-        }
-    }
-
-    func stop(reason: String? = nil) {
-        guard activity != .idle && activity != .stopping else { return }
-        job?.cancel()
-        if activity.fileBusy { return }
-        session = UUID()
-        activity = .stopping
-        tuning.listen = false
-        error = reason
-        job = Task {
-            do {
-                let saved = try await live.stop()
-                if let file = saved.url { result = file }
-                if let issue = saved.error ?? reason {
-                    error = saved.url == nil ? issue : "Partial recording saved. \(issue)"
-                }
-            } catch { self.error = reason ?? error.localizedDescription }
-            reading = MicReading()
-            activity = .idle
-        }
-    }
-
-    func render(preview: Bool) {
-        guard id == "voice", useFile, let source, activity == .idle else { return }
-        error = nil
-        if !preview { result = nil }
-        progress = 0
-        session = UUID()
-        let token = session
-        activity = preview ? .rendering : .exporting
-        let settings = tuning
-        let port = modelFile ? modelPort : nil
-        let length = modelPreview
-        job = Task { [self] in
-            defer { activity = .idle }
-            do {
-                try Task.checkCancellation()
-                let model = try port.map { try MicAI(port: $0) }
-                let suffix = model == nil ? "-voice" : "-w-okada"
-                let output = try preview
-                    ? FileManager.default.temporaryDirectory.appendingPathComponent("quant-\(UUID().uuidString).wav")
-                    : Q.uniqueOutput(source.deletingPathExtension().lastPathComponent + suffix, ext: "wav")
-                defer { if preview { try? FileManager.default.removeItem(at: output) } }
-                try await renderer.render(input: source, output: output, tuning: settings,
-                                          preview: preview, model: model, modelPreview: length) { [weak self] value in
-                    Task { @MainActor in
-                        guard let self, self.session == token,
-                              self.activity == .rendering || self.activity == .exporting else { return }
-                        self.progress = value
-                    }
-                }
-                if preview {
-                    try Task.checkCancellation()
-                    let player = try AVAudioPlayer(contentsOf: output)
-                    guard player.play() else { throw QError("Could not start playback. Check your sound output.") }
-                    defer { player.stop() }
-                    progress = 0
-                    activity = .playing
-                    while player.isPlaying {
-                        try await Task.sleep(for: .milliseconds(100))
-                        progress = player.currentTime / max(0.01, player.duration)
-                    }
-                } else {
-                    result = output
-                }
-            } catch is CancellationError {
-                return
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-}
-
-struct MicPanel: View {
-    let id: String
-    @StateObject private var studio: MicController
-
-    init(id: String) {
-        self.id = id
-        _studio = StateObject(wrappedValue: MicController(id: id))
-    }
-
-    @MainActor static func prepareForQuit() async {
-        await MicController.prepareForQuit()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            if id == "voice" {
-                Picker("Source", selection: $studio.useFile) {
-                    Text("Microphone").tag(false)
-                    Text("Audio file").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .disabled(studio.activity != .idle)
-                .onChange(of: studio.useFile) { _, _ in
-                    studio.useModel = false
-                    studio.error = nil
-                    studio.result = nil
-                }
-            }
-
-            if studio.useFile { fileControls } else { microphoneControls }
-
-            if !studio.modelFile { effects }
-
-            if let error = studio.error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            if let result = studio.result { ResultFile(url: result) }
-            if id == "voice" && !studio.modelFile {
-                Text("Pitch is in semitones. Effects apply to QUANT playback and saved files only.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-        .task { await studio.refresh() }
-        .onChange(of: studio.tuning) { _, _ in studio.apply() }
-        .onDisappear { studio.stop() }
-    }
-
-    private var effects: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(id == "voice" ? "Voice effects" : "Signal processing").font(.headline)
-                    Spacer()
-                    Button("Reset") {
-                        studio.tuning = MicTuning(lowCut: id == "narration", level: id == "narration",
-                                                  listen: studio.tuning.listen, volume: studio.tuning.volume)
-                    }
-                    .controlSize(.small)
-                }
-                if id == "voice" {
-                    HStack(spacing: 8) {
-                        preset("Natural", 0, 0, 0)
-                        preset("Deep", -5, -4, 0)
-                        preset("Bright", 4, 5, 0)
-                        preset("Tiny", 9, 3, 5)
-                        preset("Cave", -3, -3, 32)
-                    }
-                    .controlSize(.small)
-                }
-                parameter(id == "microphone" ? "QUANT gain" : "Gain", $studio.tuning.gain, -20...24, "dB")
-                    .help("Adjust the sound level for QUANT playback and recordings.")
-                if id == "voice" {
-                    parameter("Pitch", $studio.tuning.pitch, -12...12, "st")
-                    parameter("Brightness", $studio.tuning.brightness, -12...12, "dB")
-                    parameter("Echo", $studio.tuning.echo, 0...45, "%")
-                }
-                Divider()
-                HStack(spacing: 20) {
-                    Toggle("Low cut · 80 Hz", isOn: $studio.tuning.lowCut)
-                        .help("Reduce low-frequency rumble.")
-                    Toggle("Level voice", isOn: $studio.tuning.level)
-                        .help("Compress loud peaks and lift quieter speech.")
-                    Toggle("Noise gate", isOn: $studio.tuning.gate)
-                        .help("Attenuate quiet sounds below −48 dBFS.")
-                }
-            }
-            .padding(8)
-        }
-        .disabled(studio.activity != .idle && !studio.activity.live)
-    }
-
-    private var microphoneControls: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Picker("Input", selection: $studio.device) {
-                        Text("System default").tag(AudioDeviceID(0))
-                        ForEach(studio.devices) { device in Text(device.name).tag(device.id) }
-                    }
-                    Button { Task { await studio.refresh() } } label: {
-                        Label("Refresh inputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                    }.help("Refresh inputs")
-                }
-                .disabled(studio.activity != .idle)
-                meter
-                HStack {
-                    Toggle("Monitor (use headphones)", isOn: $studio.tuning.listen)
-                    Spacer(minLength: 10)
-                    QStepSlider("Monitor volume", value: $studio.tuning.volume, in: 0...100, unit: "%")
-                        .frame(maxWidth: 160, minHeight: 22)
-                        .disabled(!studio.tuning.listen)
-                    Text("\(Int(studio.tuning.volume))%")
-                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
-                }
-                .disabled(studio.activity == .starting || studio.activity == .stopping)
-                HStack(spacing: 10) {
-                    if studio.activity.capturing {
-                        let paused = studio.activity == .paused
-                        Button("Stop & save", systemImage: "stop.fill") { studio.stop() }
-                            .buttonStyle(.borderedProminent)
-                        Button(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill") {
-                            studio.setPaused(!paused)
-                        }
-                        Spacer()
-                        Label(paused ? "Paused" : "Recording", systemImage: paused ? "pause.circle" : "record.circle")
-                            .foregroundStyle(paused ? Color.secondary : Color.red)
-                        Text(elapsed).monospacedDigit().font(.headline)
-                    } else if studio.activity == .starting || studio.activity == .stopping {
-                        ProgressView().controlSize(.small)
-                        Text(studio.activity == .starting ? "Starting input…" : "Stopping input…")
-                    } else {
-                        if studio.activity == .metering {
-                            recordButton.buttonStyle(.borderedProminent)
-                            Button("Stop input", systemImage: "stop.fill") { studio.stop() }
-                            Spacer()
-                            Label(studio.tuning.listen ? "Monitoring" : "Measuring", systemImage: "waveform")
-                                .foregroundStyle(.secondary)
-                        } else if id == "narration" {
-                            recordButton.buttonStyle(.borderedProminent)
-                            testButton
-                        } else {
-                            testButton.buttonStyle(.borderedProminent)
-                            recordButton
-                        }
-                    }
-                }
-                Text(inputHint)
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(8)
-        }
-    }
-
-    private var inputHint: String {
-        if studio.activity == .paused {
-            return studio.tuning.listen
-                ? "Recording is paused. The microphone and audio monitoring are still on."
-                : "Recording is paused. The microphone and level meter are still on."
-        }
-        return studio.tuning.listen
-            ? "Monitoring uses your Mac’s current output. Use headphones to avoid feedback. Recordings save when you stop or leave."
-            : "Aim for −12 to −6 dBFS. Recordings save as 48 kHz mono WAV when you stop or leave."
-    }
-
-    private var recordButton: some View {
-        Button("Record WAV", systemImage: "record.circle") { studio.start(record: true) }
-    }
-
-    private var testButton: some View {
-        Button(studio.tuning.listen ? "Start monitoring" : "Test input", systemImage: "waveform") {
-            studio.start(record: false)
-        }
-    }
-
-    private var meter: some View {
-        let peak = studio.reading.peakDB
-        let level = max(0, min(1, (peak + 60) / 60))
-        let number = peak <= -80 ? "−∞ dBFS" : String(format: "%.1f dBFS", peak)
-        return HStack {
-            Text("Peak").foregroundStyle(.secondary)
-            ProgressView(value: level)
-                .tint(peak > -1 ? Color.red : (peak > -6 ? Color.orange : Color.accentColor))
-                .accessibilityLabel("Audio peak").accessibilityValue(number)
-            Text(number).monospacedDigit().frame(width: 84, alignment: .trailing)
-        }
-    }
-
-    private var elapsed: String {
-        let seconds = Int(studio.reading.seconds)
-        return String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
-    }
-
-    private var fileControls: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Button("Choose audio…", systemImage: "folder") {
-                        Q.pickFile([.audio]) { file in
-                            studio.source = file
-                            studio.useModel = false
-                            studio.error = nil
-                            studio.result = nil
-                        }
-                    }
-                    .disabled(studio.activity != .idle)
-                    Text(studio.source?.lastPathComponent ?? "Choose a mono or stereo file.")
-                        .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                }
-                Toggle("Use my local w-okada AI server for this file", isOn: $studio.useModel)
-                    .disabled(studio.source == nil || studio.activity != .idle)
-                    .onChange(of: studio.useModel) { _, _ in
-                        studio.error = nil
-                        studio.result = nil
-                    }
-                if studio.modelFile { modelOptions }
-                if studio.activity.fileBusy {
-                    HStack {
-                        let playing = studio.activity == .playing
-                        Text(playing ? "Playing" : (studio.activity == .exporting ? "Exporting…" : "Preparing…"))
-                        ProgressView(value: studio.progress)
-                        Button(playing ? "Stop preview" : "Cancel") { studio.stop() }
-                    }
-                } else {
-                    HStack {
-                        Button(studio.modelFile ? "Export WAV via w-okada" : "Export WAV",
-                               systemImage: "square.and.arrow.down") {
-                            studio.render(preview: false)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        Button(studio.modelFile ? "Preview via w-okada · \(studio.modelPreview.rawValue) s" : "Preview first 20 s",
-                               systemImage: "play.fill") {
-                            studio.render(preview: true)
-                        }
-                    }
-                    .disabled(studio.source == nil || (studio.modelFile && MicAI.parsePort(studio.modelPort) == nil))
-                }
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var modelOptions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Start a trusted w-okada server on this Mac with an original synthetic voice. Set input and output to 48 kHz mono. The server and model are separate from QUANT.")
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 12) {
-                Text("127.0.0.1").monospaced()
-                Text("Port")
-                TextField("Port", text: $studio.modelPort)
-                    .frame(width: 108)
-                    .disabled(studio.activity != .idle)
-                Text("POST /test · PCM16").monospaced().foregroundStyle(.secondary)
-            }
-            if MicAI.parsePort(studio.modelPort) == nil {
-                Text("Enter a port from 1 to 65535.").foregroundStyle(.orange)
-            }
-            Picker("Preview length", selection: $studio.modelPreview) {
-                ForEach(MicModelPreview.allCases, id: \.self) { Text("\($0.rawValue) s").tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            .disabled(studio.activity != .idle)
-            Text("Preview sends up to the first \(studio.modelPreview.rawValue) seconds of audio to this local server. Export sends the full track. Check the port before you start.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func preset(_ name: String, _ pitch: Float, _ brightness: Float, _ echo: Float) -> some View {
-        Button(name) {
-            studio.tuning.pitch = pitch
-            studio.tuning.brightness = brightness
-            studio.tuning.echo = echo
-        }
-    }
-
-    private func parameter(_ label: String, _ value: Binding<Float>, _ range: ClosedRange<Float>,
-                           _ unit: String) -> some View {
-        HStack {
-            Text(label).frame(width: 84, alignment: .leading)
-            QStepSlider(label, value: value, in: range, unit: unit)
-                .frame(maxWidth: .infinity, minHeight: 22)
-            Text("\(value.wrappedValue > 0 && unit != "%" ? "+" : "")\(Int(value.wrappedValue)) \(unit)")
-                .monospacedDigit().frame(width: 58, alignment: .trailing)
-        }
     }
 }

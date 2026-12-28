@@ -1,9 +1,19 @@
 import Foundation
 
-// Compile with Shared.swift and TextTools.swift. No windows, clipboard or files are used.
+// Run with python3 macos/test.py QUANT.app --only TextTests. Uses only repository fixtures.
 @main
 enum TextTests {
     static func main() async throws {
+        let pasted = "\u{FEFF}\u{FEFF}Re\u{301}sume\u{301}\r\n東京\u{0}📝"
+        let decoded = try QEditorBuffer.clipboardText(from: Data(pasted.utf8))
+        guard decoded.utf8.elementsEqual(pasted.utf8) else { throw QError("Paste changed the input bytes.") }
+        for data in [nil, Data(), Data([0xc3, 0x28])] {
+            do {
+                _ = try QEditorBuffer.clipboardText(from: data)
+            } catch let error as QError where !error.message.isEmpty { continue }
+            throw QError("Paste accepted missing or invalid text.")
+        }
+
         func expect(_ request: QTextRequest, _ expected: String, line: Int = #line) throws {
             let actual = try request.convert().string
             guard actual.utf8.elementsEqual(expected.utf8) else {
@@ -24,6 +34,29 @@ enum TextTests {
             guard case let .time(local, iso, s, ms) = value, !local.isEmpty, iso == utc, s == seconds, ms == millis else {
                 throw QError("Text test \(line) produced the wrong timestamp for \(input).")
             }
+        }
+
+        // The Windows transform runs these same vectors in src/tools.rs.
+        struct Vector: Decodable {
+            let name, id, mode, input: String
+            let expected: String?
+        }
+        let url = URL(fileURLWithPath: "tests/fixtures/text-transforms.json")
+        let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+        precondition(!vectors.isEmpty)
+        var names = Set<String>()
+        for vector in vectors {
+            let mode = QTextMode(rawValue: vector.mode)
+            guard !vector.name.isEmpty, names.insert(vector.name).inserted,
+                  let operation = QTextOperation(rawValue: vector.id),
+                  operation.modes.isEmpty ? vector.mode.isEmpty : mode.map(operation.modes.contains) == true else {
+                throw QError("Invalid shared text case \(vector.name).")
+            }
+            let request = QTextRequest(vector.id, vector.input, mode: mode)
+            do {
+                if let expected = vector.expected { try expect(request, expected) }
+                else { try reject(request) }
+            } catch { throw QError("Shared text case \(vector.name) failed. \(error.localizedDescription)") }
         }
 
         try expect(QTextRequest("count"), "0 characters · 0 words · 0 lines")
@@ -48,7 +81,6 @@ enum TextTests {
         }
         try expect(QTextRequest("case", "Straße"), "STRASSE")
         try expect(QTextRequest("case", "ÉTÉ", mode: .lower), "été")
-        try expect(QTextRequest("case", "don't STOP, it’s 'fine'", mode: .title), "Don't Stop, It’s 'Fine'")
         try expect(QTextRequest("case", "ΟΣ ΟΣΙΣ\0ΤΈΛΟΣ\0\0", mode: .lower), "ος οσις\0τέλος\0\0")
         try expect(QTextRequest("case", "ǆungla, ΟΔΟΣ και ΤΕΛΟΣ", mode: .title), "ǅungla, Οδος Και Τελος")
         try expect(QTextRequest("case", "e\u{301}té_à-la-MODE", mode: .title), "E\u{301}té_À-La-Mode")
@@ -66,7 +98,6 @@ enum TextTests {
                    log.joined(separator: "\n"))
         print("count, case and lines passed mixed line breaks, Unicode mappings and exact deduplication.")
 
-        try expect(QTextRequest("json", " [7] ", mode: .minify), "[7]")
         try expect(QTextRequest("json", #"{"b":[1,{}],"a":null}"#),
                    "{\n  \"b\": [\n    1,\n    {}\n  ],\n  \"a\": null\n}")
         let json = #"{"b": 12345678901234567890123, "a": [ ], "c": "x\" { : , y", "a": -0.5100e+12}"#
@@ -93,7 +124,6 @@ enum TextTests {
         print("json passed 256 nested records, repeated keys, escaped text, large numbers and malformed input.")
 
         try expect(QTextRequest("b64", "YQ==", mode: .decode), "a")
-        try expect(QTextRequest("b64", " aGVs\r\nbG8=\n", mode: .decode), "hello")
         try expect(QTextRequest("b64", "\tY\u{0B}Q\u{0C}=\r=\n", mode: .decode), "a")
         try expect(QTextRequest("b64", "\u{00A0}Y\u{2009}Q\u{2028}=\u{3000}=", mode: .decode), "a")
         let wrapped = Data(corpus.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
@@ -111,7 +141,6 @@ enum TextTests {
         }
         try expect(QTextRequest("urlencode", "x& y"), "x%26%20y")
         try expect(QTextRequest("urlencode", "AZ09-_.!~*'()+/%"), "AZ09-_.!~*'()%2B%2F%25")
-        try expect(QTextRequest("urlencode", "a+b%20c", mode: .decode), "a+b c")
         try expect(QTextRequest("urlencode", "%25%32%30", mode: .decode), "%20")
         let component = "€ /?💠é e\u{301}+@#"
         let escaped = "%E2%82%AC%20%2F%3F%F0%9F%92%A0%C3%A9%20e%CC%81%2B%40%23"
@@ -127,8 +156,7 @@ enum TextTests {
         }
         print("b64 and urlencode passed known byte vectors, Unicode round trips and malformed UTF-8.")
 
-        // Long, wrapped documents stay intact. Only exceptionally long lines
-        // require pages, which must keep whole graphemes and full action data.
+        // Ordinary wrapped documents stay intact. Large previews preserve full action data.
         let document = try QTextOutput(.text(corpus))
         guard document.pageCount == 1, document.text(on: 0).utf8.elementsEqual(corpus.utf8) else {
             throw QError("An ordinary multiline document should scroll as one result.")
@@ -140,6 +168,39 @@ enum TextTests {
               pieces.joined().utf8.elementsEqual(wide.utf8),
               pieces.reduce(0, { $0 + $1.count }) == wide.count else {
             throw QError("The preview split a grapheme or lost text at a page boundary.")
+        }
+        let large = String(repeating: "東京 Straße ΑΣ🦊 e\u{301}\r\n", count: 40_000)
+        try expect(QTextRequest("case", large, mode: .upper), large.uppercased())
+        let multiline = try QTextOutput(.text(large))
+        let joined = (0..<multiline.pageCount).map { multiline.text(on: $0) }.joined()
+        guard multiline.pageCount > 1, large.utf8.elementsEqual(joined.utf8),
+              QTextOutput.preview(large).utf8.count < 8_192 else {
+            throw QError("Multiline preview was unbounded or lost data.")
+        }
+        let families = String(repeating: "👩‍👩‍👧‍👦", count: 15_000)
+        let emoji = try QTextOutput(.text(families))
+        let clusters = (0..<emoji.pageCount).map { emoji.text(on: $0) }
+        guard clusters.allSatisfy({ $0.utf8.count <= 131_072 }),
+              clusters.joined().utf8.elementsEqual(families.utf8) else {
+            throw QError("Normal emoji clusters should never be hidden or split.")
+        }
+        let marks = "a" + String(repeating: "\u{301}", count: 500_000)
+        let complex = try QTextOutput(.text(marks))
+        guard complex.shortened(on: 0), complex.text(on: 0) == "…",
+              QTextOutput.preview(marks) == "…", complex.value.string.utf8.elementsEqual(marks.utf8) else {
+            throw QError("Extreme combining marks should only be shortened in the preview.")
+        }
+        let editable = try QTextOutput.sectionsForEditing(wide)
+        var revised = pieces
+        revised[0] = "é\r\n"
+        revised[1] = "e\u{301}\n"
+        revised[revised.count - 1] = ""
+        guard let editable, editable.pageCount == pieces.count,
+              try QTextOutput.sectionsForEditing(large) == nil,
+              try editable.applying([0: revised[0], 1: revised[1], pieces.count - 1: ""]).utf8.elementsEqual(revised.joined().utf8),
+              try editable.applying([:]).utf8.elementsEqual(wide.utf8),
+              try complex.applying([0: "…"]).utf8.elementsEqual(marks.utf8) else {
+            throw QError("Draft sections changed an untouched byte or lost a complete character.")
         }
         for id in ["b64", "urlencode"] {
             let result = try QTextOutput(QTextRequest(id, corpus).convert())
@@ -227,6 +288,11 @@ enum TextTests {
             return false
         }
         guard try await cancelled.value else { throw QError("Cancelled conversions must stop.") }
-        print("All 9 text tools passed.")
+        for operation in QTextOperation.allCases {
+            // A stale setting from another tool must not select a different transform.
+            let invalid: QTextMode = operation.modes.contains(.decode) ? .lower : .decode
+            try reject(QTextRequest(operation.rawValue, "input", mode: invalid))
+        }
+        print("Text checks passed for \(QTextOperation.allCases.count) registered operations.")
     }
 }

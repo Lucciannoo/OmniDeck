@@ -11,16 +11,16 @@ import SwiftUI
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !closing else { return .terminateLater }
         closing = true
+        // End live sharing and input control before waiting on any file work.
+        NotificationCenter.default.post(name: QSession.quitRequested, object: nil)
         SystemDisplayAdjustment.shared.restore()
         Task { @MainActor in
+            async let capture: Void = CapturePanel.prepareForQuit()
             async let jobs: Void = Q.prepareForQuit()
-            async let downloads: Void = DownloadPanel.prepareForQuit()
+            async let downloads: Void = OnlineJobs.prepareForQuit()
             await MicPanel.prepareForQuit()
-            _ = await (jobs, downloads)
-            // An active capture owns the reply until its output is closed.
-            if CapturePanel.applicationShouldTerminate(sender) == .terminateNow {
-                sender.reply(toApplicationShouldTerminate: true)
-            }
+            _ = await (capture, jobs, downloads)
+            sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
@@ -40,18 +40,26 @@ struct QuantMacApp: App {
         if arguments.contains("--check-package") || arguments.contains("--list-tools") {
             do {
                 let catalog = try MacCatalog.bundled.get()
+                _ = try MediaFormats.bundled.get()
+                guard !UtilitySymbol.groups.isEmpty else { throw UtilitySymbol.loadError }
                 let missing = catalog.tools.filter { $0.panel == nil || catalog.icons[$0.id] == nil }
-                guard missing.isEmpty else { throw QError("Missing tools or icons: " + missing.map(\.id).joined(separator: ", ")) }
+                guard missing.isEmpty else { throw QError("Missing tools or icons: \(missing.map(\.id).joined(separator: ", "))") }
                 if arguments.contains("--list-tools") {
                     for tool in catalog.tools { print([tool.id, tool.title, tool.panel?.rawValue ?? "", tool.info ?? ""].joined(separator: "\t")) }
                 } else {
-                    print("QUANT macOS Alpha 3.3 · \(catalog.tools.count) catalog entries · \(MacPanel.allCases.count) native panels")
-                    for name in ["quant-mac-engine", "ffmpeg", "ffprobe", "yt-dlp", "node", "soffice"] {
+                    print("QUANT macOS \(Q.release) · \(catalog.tools.count) catalog entries · \(MacPanel.allCases.count) native panels")
+                    for helper in AppHelper.all {
+                        let name = helper.id
                         let found = Q.executable(name)
+                        if helper.required, found == nil { throw QError("Could not find \(name). Check the tools in Settings.") }
                         print("\(name): \(found?.path ?? "optional, not installed")")
-                        if name == "quant-mac-engine", found == nil { throw QError("The Rust helper is missing.") }
                     }
                     print("Spleeter + ONNX: " + (Q.hasStemModels ? "bundled" : "not bundled"))
+                    guard let resources = Bundle.main.resourceURL,
+                          ["en.lproj/Localizable.strings", "de.lproj/Localizable.strings",
+                           "de.lproj/Catalog.strings", "de.lproj/Phone.strings", "de.lproj/InfoPlist.strings"].allSatisfy({
+                              FileManager.default.fileExists(atPath: resources.appendingPathComponent($0).path)
+                          }) else { throw QError("Missing language resources.") }
                     guard let ui = Bundle.main.resourceURL?.appendingPathComponent("ui"),
                           ["mark.png", "mobile.html", "bridge.cjs", "mac-camera.js", "mac-mirror.js"].allSatisfy({ FileManager.default.fileExists(atPath: ui.appendingPathComponent($0).path) })
                     else { throw QError("Missing UI resources.") }
@@ -80,7 +88,7 @@ struct QuantMacApp: App {
                 Button("Open Output Folder") { model.showOutput() }.keyboardShortcut("o", modifiers: [.command, .shift])
             }
             CommandMenu("Navigate") {
-                Button("Back to List") { model.selected = nil }.keyboardShortcut("[").disabled(model.selected == nil)
+                Button("Back to List", action: model.back).keyboardShortcut("[").disabled(model.selected == nil)
                 Divider()
                 Button("All Tools") { model.go(.tools) }.keyboardShortcut("1")
                 Button("Favorites") { model.go(.favorites) }.keyboardShortcut("2")
@@ -88,11 +96,15 @@ struct QuantMacApp: App {
                 Button("Library") { model.go(.library) }.keyboardShortcut("4")
                 Divider()
                 Button("Toggle Favorite") { if let tool = model.selected { model.toggle(tool) } }
-                    .keyboardShortcut("d").disabled(model.selected == nil)
-                Button("Compact List") { model.compact.toggle() }.keyboardShortcut("l", modifiers: [.command, .shift])
+                    .keyboardShortcut("d").disabled(model.showingGuide || model.selected == nil)
+                Toggle("Compact List", isOn: $model.compact)
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
                 Toggle("Liquid Glass", isOn: $model.glass)
             }
             CommandGroup(replacing: .help) {
+                Button("Permissions…") { model.showingGuide = true }
+                    .keyboardShortcut("?", modifiers: .command)
+                Divider()
                 Link("QUANT Project", destination: URL(string: "https://github.com/noqter/QUANT")!)
             }
         }

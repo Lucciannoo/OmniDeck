@@ -1,49 +1,7 @@
 import AppKit
-import CoreImage.CIFilterBuiltins
 import Darwin
 import Foundation
 import ImageIO
-
-/// Only active private IPv4 LAN addresses are candidates. Never bind a wildcard.
-struct BridgeLAN: Identifiable {
-    let name: String
-    let id: String
-
-    // Local diagnostics never need a LAN listener. The UI lists only active
-    // LAN addresses and a loopback session can only pair with its own host.
-    static let loopback = "127.0.0.1"
-
-    static func isPrivate(_ ip: String) -> Bool {
-        var address = in_addr()
-        guard !ip.utf8.contains(0), inet_pton(AF_INET, ip, &address) == 1 else { return false }
-        let bits = UInt32(bigEndian: address.s_addr)
-        return bits >> 24 == 10 || bits >> 20 == 0xac1 || bits >> 16 == 0xc0a8
-    }
-
-    static func list() -> [BridgeLAN] {
-        var first: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&first) == 0, let head = first else { return [] }
-        defer { freeifaddrs(head) }
-        var result: [BridgeLAN] = []
-        for pointer in sequence(first: head, next: { $0.pointee.ifa_next }) {
-            let item = pointer.pointee
-            guard let address = item.ifa_addr, address.pointee.sa_family == AF_INET,
-                  item.ifa_flags & UInt32(IFF_UP) != 0,
-                  item.ifa_flags & UInt32(IFF_LOOPBACK | IFF_POINTOPOINT) == 0 else { continue }
-            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &buffer, socklen_t(buffer.count),
-                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let ip = String(cString: buffer)
-            if isPrivate(ip), !result.contains(where: { $0.id == ip }) {
-                result.append(BridgeLAN(name: String(cString: item.ifa_name), id: ip))
-            }
-        }
-        return result.sorted {
-            if $0.name.hasPrefix("en") != $1.name.hasPrefix("en") { return $0.name.hasPrefix("en") }
-            return $0.name < $1.name
-        }
-    }
-}
 
 struct BridgeInput: Decodable {
     let k: String
@@ -72,22 +30,22 @@ enum BridgeJPEGReason: String {
 
     var message: String {
         switch self {
-        case .api: return "This browser does not expose the video encoding APIs."
-        case .setup: return "The phone could not set up H.264 in time."
-        case .profile: return "The browser does not support the requested H.264 profile."
-        case .startup: return "The phone could not start the H.264 encoder."
-        case .input: return "The encoder could not read the camera frame."
-        case .encoder: return "The phone’s H.264 encoder stopped."
-        case .output: return "The encoder returned an invalid or oversized frame."
-        case .bitstream: return "The phone sent an incompatible H.264 format."
-        case .timeout: return "The first H.264 frame took too long."
-        case .stalled: return "The H.264 encoder stopped responding."
-        case .slow: return "H.264 encoding was too slow on this phone."
-        case .network: return "Video uploads took too long. Try a stronger Wi-Fi signal."
-        case .decoder: return "The Mac could not decode this H.264 stream."
-        case .order: return "Video packets arrived too far out of order."
-        case .transport: return "The H.264 connection was interrupted."
-        case .extension: return "This copy of the app is missing its H.264 camera script."
+        case .api: return String(localized: "This browser does not expose the video encoding APIs.")
+        case .setup: return String(localized: "The phone could not set up H.264 in time.")
+        case .profile: return String(localized: "The browser does not support the requested H.264 profile.")
+        case .startup: return String(localized: "The phone could not start the H.264 encoder.")
+        case .input: return String(localized: "The encoder could not read the camera frame.")
+        case .encoder: return String(localized: "The phone’s H.264 encoder stopped.")
+        case .output: return String(localized: "The encoder returned an invalid or oversized frame.")
+        case .bitstream: return String(localized: "The phone sent an incompatible H.264 format.")
+        case .timeout: return String(localized: "The first H.264 frame took too long.")
+        case .stalled: return String(localized: "The H.264 encoder stopped responding.")
+        case .slow: return String(localized: "H.264 encoding was too slow on this phone.")
+        case .network: return String(localized: "Video uploads took too long. Try a stronger Wi-Fi signal.")
+        case .decoder: return String(localized: "The Mac could not decode this H.264 stream.")
+        case .order: return String(localized: "Video packets arrived too far out of order.")
+        case .transport: return String(localized: "The H.264 connection was interrupted.")
+        case .extension: return String(localized: "This copy of the app is missing its H.264 camera script.")
         }
     }
 }
@@ -95,8 +53,8 @@ enum BridgeJPEGReason: String {
 enum BridgeEvent {
     case ticket(String, String, String, CGImage?)
     case pair(String, String)
-    case ready, clear, closed, mirror(UInt32)
-    case image(CGImage, Int), video(CGImage, Int), snapshot(UInt32)
+    case ready, clear, closed, mirrorPaused, mirror(UInt32, BridgeMirrorEncoder.Profile)
+    case camera(BridgeCameraFrame), snapshot(UInt32)
     case jpegReason(BridgeJPEGReason)
     case speaker(BridgeSpeakerReport)
     case pcm(Data)
@@ -106,7 +64,8 @@ enum BridgeEvent {
 
 enum BridgeProtocol {
     /// The short-lived private key is piped directly to Node, never written to disk or arguments.
-    static func identity(for ip: String) throws -> (cert: String, key: String) {
+    static func identity(for ip: String, timeout: DispatchTimeInterval = .seconds(10),
+                         launch: (Process) throws -> Void = { try $0.run() }) throws -> (cert: String, key: String) {
         guard ip == BridgeLAN.loopback || BridgeLAN.isPrivate(ip) else { throw QError("Choose a private LAN address.") }
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
@@ -118,7 +77,17 @@ enum BridgeProtocol {
         process.standardOutput = pipe
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try process.run()
+        try launch(process)
+        // Keep the key on a pipe. A stalled generator must not hold the bridge
+        // writer queue (and its pending Stop) indefinitely.
+        let deadline = DispatchSource.makeTimerSource()
+        deadline.schedule(deadline: .now() + timeout)
+        deadline.setEventHandler { [weak process] in
+            guard let process, process.isRunning else { return }
+            QLaunchedProcess(process).signal(SIGKILL)
+        }
+        deadline.resume()
+        defer { deadline.cancel() }
         let output = try pipe.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         let pem = String(decoding: output, as: UTF8.self)
@@ -129,111 +98,100 @@ enum BridgeProtocol {
         return (String(pem[split.lowerBound...]), String(pem[..<split.lowerBound]))
     }
 
-    static func mobilePage(_ html: String, mode: String, typing: Bool) -> String {
-        var page = html.replacingOccurrences(of: #"\bPC\b"#, with: "Mac", options: .regularExpression)
-            .replacingOccurrences(of: "Virtual Microphone", with: "Phone Microphone")
-            .replacingOccurrences(of: "Virtual Display", with: "Mirror Display")
-        if mode == "speaker" {
-            page = page.replacingOccurrences(of: "__SPEAKER_STATUS__", with: "1")
-        }
+    /// One explicit integration point. Neither JS formatting nor the position
+    /// of an HTML row determines which controls are available on the phone.
+    static func mobilePage(_ html: String, mode: BridgeMode, typing: Bool,
+                           script: String? = nil, german: [String: String]? = nil) throws -> String {
+        let marker = "/*__QUANT_HOST__*/"
+        let parts = html.components(separatedBy: marker)
+        guard parts.count == 2, ["__API__", "__MODE__", "__LANG__"].allSatisfy({
+            html.components(separatedBy: $0).count == 2
+        }) else { throw QError("The bundled phone page is missing.") }
 
-        // The upstream page doesn't have a separate permission for editing keys.
-        // Match the visible controls to the Mac's per-session input allowlist.
-        if mode == "touchpad", !typing {
-            let css = "#touchpad .row:nth-of-type(n+4), #type, #typeSend { display:none!important }"
-            page = page.replacingOccurrences(of: "</style>", with: css + "</style>")
-        } else if mode == "touchpad" {
-            // BridgeAction accepts a single printable line. Preserve rejected
-            // text so the user can edit it instead of silently discarding it.
-            page = page.replacingOccurrences(
-                of: "el('typeSend').onclick=()=>{input('text',{text:el('type').value});el('type').value=''};",
-                with: #"""
-                el('typeSend').onclick=async()=>{
-                  const field=el('type'),text=field.value;
-                  if(!alive||!text)return;
-                  if(text.length>400||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)){
-                    statusLine('Use one line of up to 400 characters without control characters.');
-                    return
-                  }
-                  await input('text',{text});
-                  if(!alive)return;
-                  if(field.value===text)field.value='';
-                  statusLine('Connected · Keep this page open.')
-                };
-                """#)
-        }
-        return page
+        let labels = german ?? ["Virtual Microphone": "Phone Microphone", "Virtual Display": "Mirror Display"]
+        let config: [String: Any] = ["lang": german == nil ? "en" : "de", "labels": labels,
+                                     "typing": mode == .touchpad && typing]
+        let bytes = try JSONSerialization.data(withJSONObject: config, options: .sortedKeys)
+        // Keep translations inside the script, and leave the template keys
+        // for the local bridge alone even if a string contains a literal key.
+        let json = String(decoding: bytes, as: UTF8.self)
+            .replacingOccurrences(of: "<", with: #"\u003c"#)
+            .replacingOccurrences(of: "__", with: #"\u005f\u005f"#)
+        return parts[0] + "const quantMac=" + json + ";\n" + (script ?? "") + "\n" + parts[1]
     }
 
-    static func qr(_ value: String) -> CGImage? {
-        let generator = CIFilter.qrCodeGenerator()
-        generator.message = Data(value.utf8)
-        generator.correctionLevel = "M"
-        guard let image = generator.outputImage, image.extent.width > 0 else { return nil }
-        let scale = max(1, floor(178 / image.extent.width)) * 2
-        let scaled = image.samplingNearest().transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        return CIContext().createCGImage(scaled, from: scaled.extent)
+    static func phoneLabels() -> [String: String]? {
+        guard Bundle.main.preferredLocalizations.first == "de",
+              let url = Bundle.main.url(forResource: "Phone", withExtension: "strings"),
+              let data = try? Data(contentsOf: url),
+              var labels = try? PropertyListDecoder().decode([String: String].self, from: data) else { return nil }
+        for title in ["Remote Touchpad", "Wi-Fi Speaker", "Virtual Camera"] { labels[title] = QLanguage.catalog(title) }
+        labels["Virtual Display"] = QLanguage.catalog("Mirror Display")
+        labels["Virtual Microphone"] = QLanguage.catalog("Phone Microphone")
+        return labels
     }
 
-    static func thumbnail(_ data: Data) -> CGImage? {
+    static func cameraJPEG(_ data: Data, fps: Int) -> BridgeCameraFrame? {
         guard data.count <= 640_000,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetType(source) as String? == "public.jpeg",
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int, (1...1280).contains(w),
               let h = props[kCGImagePropertyPixelHeight] as? Int, (1...1280).contains(h) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 540
-        ] as CFDictionary)
+            kCGImageSourceThumbnailMaxPixelSize: BridgeCameraFrame.maxPreviewEdge
+        ] as CFDictionary) else { return nil }
+        return BridgeCameraFrame(image: image, width: w, height: h, codec: .jpeg, fps: fps)
     }
 
     private struct Reply: Decodable {
         let url: String?, obs: String?, fingerprint: String?
         let pair: String?, ip: String?, ready: Bool?, clear: Bool?, snapshot: UInt32?, mirror: UInt32?
+        let mirrorLevel: BridgeMirrorEncoder.Profile?, mirrorPaused: Bool?
         let jpeg: Data?, fps: Int?, pcm: Data?, input: BridgeInput?, jpegReason: String?
         let speaker: BridgeSpeakerReport?
     }
 
-    static func event(_ line: Data, mode: String, ip: String) -> BridgeEvent? {
+    static func event(_ line: Data, mode: BridgeMode, ip: String) -> BridgeEvent? {
         guard let reply = try? JSONDecoder().decode(Reply.self, from: line) else { return nil }
         if let address = reply.url, let fingerprint = reply.fingerprint {
             guard address.hasPrefix("https://\(ip):"), address.utf8.count < 150,
                   let url = URL(string: address), url.host == ip, url.port != nil else { return nil }
             let obs = reply.obs ?? ""
-            if mode == "wificam" {
+            if mode == .camera {
                 guard let browser = URL(string: obs), browser.scheme == "http", browser.host == BridgeLAN.loopback,
                       browser.port != nil, browser.user == nil, browser.password == nil else { return nil }
             }
-            return .ticket(address, obs, fingerprint, qr(address))
+            return .ticket(address, obs, fingerprint, QRCodeImage.pairing(address))
         }
         if let code = reply.pair, let peer = reply.ip,
            code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) {
             guard ip == BridgeLAN.loopback ? peer == ip : BridgeLAN.isPrivate(peer) else {
-                return .failure("The phone must be on your private network.")
+                return .failure(String(localized: "The phone must be on your private network."))
             }
             return .pair(code, peer)
         }
         if reply.ready == true { return .ready }
         switch mode {
-        case "speaker":
+        case .speaker:
             if let report = reply.speaker, report.valid { return .speaker(report) }
-        case "second":
-            if let generation = reply.mirror { return .mirror(generation) }
-        case "wificam":
+        case .mirror:
+            if reply.mirrorPaused == true { return .mirrorPaused }
+            if let generation = reply.mirror { return .mirror(generation, reply.mirrorLevel ?? .full) }
+        case .camera:
             if reply.clear == true { return .clear }
             if let raw = reply.jpegReason, let reason = BridgeJPEGReason(rawValue: raw) { return .jpegReason(reason) }
             if let session = reply.snapshot { return .snapshot(session) }
-            if let jpeg = reply.jpeg, let image = thumbnail(jpeg) { return .image(image, reply.fps ?? 0) }
-        case "wifimic":
+            if let jpeg = reply.jpeg, let frame = cameraJPEG(jpeg, fps: reply.fps ?? 0) { return .camera(frame) }
+        case .microphone:
             if let data = reply.pcm, !data.isEmpty, data.count <= 16_384, data.count.isMultiple(of: 2) {
                 return .pcm(data)
             }
-        case "touchpad":
+        case .touchpad:
             if let input = reply.input { return .input(input) }
-        default: break
         }
         return nil
     }
@@ -272,7 +230,7 @@ enum BridgeProtocol {
                                                      key: first & 3 == 1, viewer: first & 4 != 0))
                         }
                     }
-                    buffer.removeFirst(header + length)
+                    discard(header + length, from: &buffer)
                 } else {
                     guard let end = buffer.firstIndex(of: 10) else {
                         if buffer.count > 1_048_576 { return }
@@ -280,9 +238,19 @@ enum BridgeProtocol {
                     }
                     guard end - start <= 1_048_576 else { return }
                     autoreleasepool { receive(buffer.subdata(in: start..<end)) }
-                    buffer.removeFirst(end - start + 1)
+                    discard(end - start + 1, from: &buffer)
                 }
             }
+        }
+    }
+
+    /// Data.removeFirst advances a slice's start index. Appending to the
+    /// same slice can retain the entire session, even when its count hits
+    /// zero. Rebase periodically, keeping only the unfinished packet.
+    static func discard(_ count: Int, from buffer: inout Data) {
+        buffer.removeFirst(count)
+        if buffer.startIndex >= 65_536 {
+            buffer = buffer.subdata(in: buffer.indices)
         }
     }
 }
@@ -318,29 +286,38 @@ final class BridgeLink: @unchecked Sendable {
         }
     }
 
-    func start(mode: String, ip: String, typing: Bool) {
+    // Generation and relay run in sequence. Stop owns whichever is active.
+    func launchChild(_ process: Process) throws {
+        try lock.withLock {
+            guard !stopped, child?.isRunning != true else { throw CancellationError() }
+            try process.run()
+            child = process
+        }
+    }
+
+    func start(mode: BridgeMode, ip: String, typing: Bool) {
         writer.async { [self] in
+            guard !lock.withLock({ stopped }) else { return }
             do {
-                guard ["wificam", "wifimic", "speaker", "touchpad", "second"].contains(mode),
-                      ip == BridgeLAN.loopback || BridgeLAN.list().contains(where: { $0.id == ip }) else {
+                guard BridgeLAN.canListen(on: ip) else {
                     throw QError("This network address is unavailable. Refresh and try again.")
                 }
                 guard let node = Q.executable("node") else { throw QError("Node.js is missing. Check Tools in Settings.") }
                 guard let ui = Bundle.main.resourceURL?.appendingPathComponent("ui") else {
                     throw QError("The bundled phone page is missing.")
                 }
-                var html = try String(contentsOf: ui.appendingPathComponent("mobile.html"), encoding: .utf8)
-                let extensions = ["wificam": "mac-camera.js", "second": "mac-mirror.js"]
-                if let name = extensions[mode],
-                   let script = try? String(contentsOf: ui.appendingPathComponent(name), encoding: .utf8) {
-                    html = html.replacingOccurrences(of: "</script>", with: "\n" + script + "\n</script>")
-                }
-                let tls = try BridgeProtocol.identity(for: ip)
-                let config: [String: Any] = ["mode": mode, "ip": ip, "cert": tls.cert, "key": tls.key,
-                                            "binaryPreview": mode == "wificam", "videoMirror": mode == "second",
-                                            "shortAudio": mode == "speaker",
-                                            "cameraExtensionMissing": mode == "wificam" && !html.contains("function startVideoUpload("),
-                                            "en": true, "html": BridgeProtocol.mobilePage(html, mode: mode, typing: typing)]
+                let html = try String(contentsOf: ui.appendingPathComponent("mobile.html"), encoding: .utf8)
+                let extensions: [BridgeMode: String] = [.camera: "mac-camera.js", .mirror: "mac-mirror.js"]
+                let script = extensions[mode].flatMap { try? String(contentsOf: ui.appendingPathComponent($0), encoding: .utf8) }
+                let page = try BridgeProtocol.mobilePage(html, mode: mode, typing: typing, script: script,
+                                                         german: BridgeProtocol.phoneLabels())
+                let tls = try BridgeProtocol.identity(for: ip, launch: launchChild)
+                let config: [String: Any] = ["mode": mode.rawValue, "ip": ip, "cert": tls.cert, "key": tls.key,
+                                            "binaryPreview": mode == .camera, "videoMirror": mode == .mirror,
+                                            "mirrorLevels": BridgeMirrorEncoder.Profile.allCases.count,
+                                            "shortAudio": mode == .speaker,
+                                            "cameraExtensionMissing": mode == .camera && script == nil,
+                                            "en": true, "html": page]
                 var line = try JSONSerialization.data(withJSONObject: config)
                 line.append(10)
                 let process = Process(), output = Pipe()
@@ -351,11 +328,7 @@ final class BridgeLink: @unchecked Sendable {
                 process.standardInput = input
                 process.standardError = FileHandle.nullDevice
                 _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-                try lock.withLock {
-                    guard !stopped else { throw CancellationError() }
-                    try process.run()
-                    child = process
-                }
+                try launchChild(process)
                 DispatchQueue.global(qos: .userInitiated).async { [self] in
                     read(output.fileHandleForReading, mode: mode, ip: ip)
                 }
@@ -366,15 +339,24 @@ final class BridgeLink: @unchecked Sendable {
         }
     }
 
-    private func read(_ source: FileHandle, mode: String, ip: String) {
-        let decoder = mode == "wificam" ? BridgeVideoReceiver() : nil
-        BridgeProtocol.lines(from: source, image: { [self] data, fps in
-            if let decoder, let frame = BridgeProtocol.thumbnail(data) {
+    private func read(_ source: FileHandle, mode: BridgeMode, ip: String) {
+        let decoder = mode == .camera ? BridgeVideoReceiver() : nil
+        var traffic = BridgeCameraTraffic()
+        var lastCodec: BridgeCameraFrame.Codec?
+        func present(_ picture: BridgeCameraFrame, bytes: Int) {
+            var frame = picture
+            if lastCodec != frame.codec { traffic = BridgeCameraTraffic() }
+            lastCodec = frame.codec
+            frame.megabits = traffic.record(bytes, at: ProcessInfo.processInfo.systemUptime)
+            post(.camera(frame))
+        }
+        BridgeProtocol.lines(from: source, image: { data, fps in
+            if let decoder, let frame = BridgeProtocol.cameraJPEG(data, fps: fps) {
                 decoder.reset()
-                post(.image(frame, fps))
+                present(frame, bytes: data.count)
             }
         }, video: { [self] packet in
-            decoder?.receive(packet, preview: { post(.video($0, packet.fps)) }, send: send)
+            decoder?.receive(packet, preview: { present($0, bytes: packet.data.count) }, send: send)
         }) { line in
             guard let event = BridgeProtocol.event(line, mode: mode, ip: ip) else { return }
             if case .pcm(let bytes) = event {
@@ -391,7 +373,7 @@ final class BridgeLink: @unchecked Sendable {
                 decoder?.snapshot(session, send: send)
                 return
             }
-            if case .clear = event { decoder?.reset() }
+            if case .clear = event { decoder?.reset(); lastCodec = nil }
             post(event)
         }
         post(.closed)
@@ -400,7 +382,7 @@ final class BridgeLink: @unchecked Sendable {
     private func post(_ event: BridgeEvent) {
         let streaming: Bool
         switch event {
-        case .image, .video:
+        case .camera:
             // Redraw the most recent image after a busy UI frame. Do not
             // replay a FIFO of obsolete frames or delay Stop behind them.
             let ticket: Int? = lock.withLock {
@@ -457,20 +439,24 @@ final class BridgeLink: @unchecked Sendable {
                 guard !lock.withLock({ stopped }) else { return }
                 write(field, value: value)
             }
-        } else {
-            _ = enqueue(field, value: value)
+        } else if outgoing.wait(timeout: .now()) == .success {
+            writer.async { [self] in
+                defer { outgoing.signal() }
+                guard !lock.withLock({ stopped }) else { return }
+                write(field, value: value)
+            }
         }
     }
 
-    /// Predictive formats must start again with a key if a write is skipped.
-    func enqueue(_ field: String, value: String) -> Bool {
-        guard outgoing.wait(timeout: .now()) == .success else { return false }
+    /// One predictive picture in flight. Its producer can coalesce raw
+    /// pictures while the pipe drains, before they enter the reference chain.
+    func writeMirrorVideo(_ value: String, thenOn queue: DispatchQueue,
+                          _ ready: @escaping @Sendable () -> Void) {
         writer.async { [self] in
-            defer { outgoing.signal() }
             guard !lock.withLock({ stopped }) else { return }
-            write(field, value: value)
+            write("mirrorVideo", value: value)
+            queue.async(execute: ready)
         }
-        return true
     }
 
     private func write(_ field: String, value: String) {

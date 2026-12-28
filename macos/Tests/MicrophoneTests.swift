@@ -1,4 +1,5 @@
 import Darwin
+import AppKit
 import Foundation
 import AVFoundation
 import AudioToolbox
@@ -9,7 +10,7 @@ import AudioToolbox
 @main
 enum MicrophoneTests {
     static func require(_ condition: Bool, _ explanation: String) throws {
-        if !condition { throw QError(explanation) }
+        if !condition { throw QError(verbatim: explanation) }
     }
 
     static func buffer(rate: Double = 48_000, seconds: Double = 1, channels: UInt32 = 1,
@@ -97,12 +98,234 @@ enum MicrophoneTests {
         try require((written.suffix(523).max() ?? 0) > 0.19, "Saved silence instead of the last audio block")
     }
 
+    static func requirePrivate(_ url: URL, mode: Int) throws {
+        var value = stat()
+        try require(lstat(url.path, &value) == 0, "Missing private fixture")
+        try require(value.st_uid == geteuid() && value.st_mode & 0o777 == mode, "Incorrect private permissions")
+        try require(try !ACLFixture.present(url), "Unexpected extended ACL")
+    }
+
+    static func storageSafety(in scratch: URL) throws {
+        let fm = FileManager.default
+        func directory(_ name: String) throws -> URL {
+            let url = scratch.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: url, withIntermediateDirectories: false)
+            return url
+        }
+        func sessions(_ output: URL) throws -> [URL] {
+            let root = output.appendingPathComponent(".quant-microphone-recordings", isDirectory: true)
+            return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                .filter { UUID(uuidString: $0.lastPathComponent) != nil }
+        }
+        let audio = buffer(seconds: 0.1)
+
+        // Inherit a permissive ACL from the output folder. The private root,
+        // session, and WAV must all be secured before audio is written.
+        let output = try directory("ACL output")
+        try ACLFixture.allow(output, inheritable: true)
+        let inherited = output.appendingPathComponent("inherited", isDirectory: true)
+        try fm.createDirectory(at: inherited, withIntermediateDirectories: false)
+        try require(try ACLFixture.present(inherited), "Fixture ACL was not inherited")
+        let destination = output.appendingPathComponent("Take.wav")
+        let take = MicTake()
+        try take.begin(at: destination)
+        let root = output.appendingPathComponent(".quant-microphone-recordings", isDirectory: true)
+        let folders = try sessions(output)
+        try require(folders.count == 1, "Missing private session")
+        let staged = folders[0].appendingPathComponent("recording.wav")
+        try requirePrivate(root, mode: 0o700)
+        try requirePrivate(folders[0], mode: 0o700)
+        try requirePrivate(staged, mode: 0o600)
+        try require(try CaptureRecordingStage.interrupted(in: output, kind: .microphone).isEmpty,
+                    "An active session appeared as interrupted")
+        try require(!fm.fileExists(atPath: destination.path), "Unfinished audio appeared at the destination")
+        try require(take.consume(audio).error == nil, "Could not write synthetic audio")
+        try require(try take.finish().url == destination, "Could not publish the take")
+        try requirePrivate(destination, mode: 0o600)
+        _ = try read(destination, frames: 4800)
+        try require(try sessions(output).isEmpty, "A completed session was left behind")
+        try require(try CaptureRecordingStage.interrupted(in: output).isEmpty, "Audio was found as a screen recording")
+
+        // A caller cannot redirect a staged take to an unrelated folder.
+        do {
+            let other = try directory("Other")
+            let stage = try CaptureRecordingStage(output: output, kind: .microphone)
+            let identity = try stage.reserveRecording()
+            let misplaced = other.appendingPathComponent("Unexpected.wav")
+            do {
+                _ = try stage.publish(stage.recording, to: misplaced, ifUnchanged: identity)
+                throw POSIXError(.EINVAL)
+            } catch is QError {}
+            try require(!fm.fileExists(atPath: misplaced.path), "Recording moved outside the selected folder")
+            stage.removeOriginal(ifUnchanged: identity)
+        }
+        // Existing files must survive both an early collision and a file
+        // appearing while a take is open.
+        let collision = try directory("Collision")
+        let original = collision.appendingPathComponent("Take.wav")
+        let sentinel = Data("Synthetic existing file".utf8)
+        try sentinel.write(to: original)
+        do {
+            try take.begin(at: original)
+            throw QError("An existing destination was accepted.")
+        } catch let error as QError {
+            try require(error.message.contains("already exists"), error.message)
+        }
+        try fm.removeItem(at: original)
+        try take.begin(at: original)
+        _ = take.consume(audio)
+        try sentinel.write(to: original)
+        let alternate = try take.finish().url
+        try require(alternate != nil && alternate != original, "A collision did not use a new name")
+        try require(try Data(contentsOf: original) == sentinel, "An existing file was overwritten")
+        try requirePrivate(alternate!, mode: 0o600)
+        _ = try read(alternate!, frames: 4800)
+
+        // Stopping before any samples arrive must remove the empty session.
+        let empty = try directory("Empty")
+        let emptyURL = empty.appendingPathComponent("Take.wav")
+        try take.begin(at: emptyURL)
+        do { _ = try take.finish(); throw QError("Empty take was accepted.") }
+        catch let error as QError { try require(error.message.contains("No samples"), error.message) }
+        try require(!fm.fileExists(atPath: emptyURL.path) && (try sessions(empty)).isEmpty,
+                    "An empty take was left behind")
+
+        // Replacing a staged path must never publish or modify a foreign file.
+        // Restore the original path to verify it is discoverable for recovery.
+        let failure = try directory("Publication failure")
+        let failedURL = failure.appendingPathComponent("Take.wav")
+        let foreign = failure.appendingPathComponent("Unrelated")
+        try sentinel.write(to: foreign)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: foreign.path)
+        try take.begin(at: failedURL)
+        _ = take.consume(audio)
+        let folder = try sessions(failure).first!
+        let recording = folder.appendingPathComponent("recording.wav")
+        let displaced = folder.appendingPathComponent("displaced.wav")
+        try fm.moveItem(at: recording, to: displaced)
+        try fm.createSymbolicLink(at: recording, withDestinationURL: foreign)
+        do { _ = try take.finish(); throw QError("A substituted recording was published.") }
+        catch let error as QError {
+            try require(error.message.contains("Check for interrupted recordings"), error.message)
+        }
+        try require(!fm.fileExists(atPath: failedURL.path), "An unverified take was published")
+        try require(try Data(contentsOf: foreign) == sentinel, "A foreign file was modified")
+        let foreignMode = try fm.attributesOfItem(atPath: foreign.path)[.posixPermissions] as? NSNumber
+        try require(foreignMode?.intValue == 0o644, "Foreign file permissions changed")
+        try fm.removeItem(at: recording)
+        try fm.moveItem(at: displaced, to: recording)
+        try require(try CaptureRecordingStage.interrupted(in: failure, kind: .microphone).map(\.path) == [folder.path],
+                    "An interrupted take was not discoverable")
+        _ = try read(recording, frames: 4800)
+        try requirePrivate(recording, mode: 0o600)
+
+        // A write may fail after some bytes reach the file. Keep even the
+        // first failed block private instead of deleting a possible take.
+        let writeFailure = try directory("Write failure")
+        let unwritten = writeFailure.appendingPathComponent("Take.wav")
+        let faulty = MicTake { file, buffer in
+            try file.write(from: buffer)
+            throw QError("Synthetic write failure.")
+        }
+        try faulty.begin(at: unwritten)
+        try require(faulty.consume(audio).error != nil, "A write failure was ignored")
+        do { _ = try faulty.finish(); throw QError("A failed write was published.") }
+        catch let error as QError {
+            try require(error.message.contains("Check for interrupted recordings"), error.message)
+        }
+        let recoverable = try CaptureRecordingStage.interrupted(in: writeFailure, kind: .microphone)
+        try require(recoverable.count == 1 && !fm.fileExists(atPath: unwritten.path),
+                    "A failed first write was lost or published")
+        let retained = recoverable[0].appendingPathComponent("recording.wav")
+        try requirePrivate(retained, mode: 0o600)
+        _ = try read(retained, frames: 4800)
+
+        // Exit without closing the writer. The kernel releases the session
+        // lock, and the private file remains available for manual recovery.
+        let abandoned = try directory("Abandoned")
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        child.arguments = ["--abandon-take", abandoned.path]
+        try child.run()
+        child.waitUntilExit()
+        try require(child.terminationStatus == 0, "The synthetic abandoned take failed")
+        let abandonedFolders = try CaptureRecordingStage.interrupted(in: abandoned, kind: .microphone)
+        try require(abandonedFolders.count == 1, "An abandoned take was not discoverable")
+        let abandonedWAV = abandonedFolders[0].appendingPathComponent("recording.wav")
+        try requirePrivate(abandonedWAV, mode: 0o600)
+        let size = try fm.attributesOfItem(atPath: abandonedWAV.path)[.size] as? NSNumber
+        try require((size?.intValue ?? 0) > 100 && !fm.fileExists(atPath: abandoned.appendingPathComponent("Take.wav").path),
+                    "The abandoned audio was lost or prematurely published")
+
+        // An existing private root that acquires an ACL must be rejected.
+        try ACLFixture.allow(root)
+        try require((try? CaptureRecordingStage(output: output, kind: .microphone)) == nil,
+                    "An unsafe existing root was accepted")
+        try require(try ACLFixture.present(root), "An unsafe existing root was changed")
+        print("PASS private microphone staging, inherited ACLs, exclusive publication, empty cleanup, and recovery")
+    }
+
     static func main() async {
-        do { try await run() }
+        do {
+            let args = CommandLine.arguments
+            if args.count == 3 && args[1] == "--abandon-preview" {
+                let input = URL(fileURLWithPath: args[2])
+                _ = try await MicRenderer().preview(input: input, tuning: .init()) { progress in
+                    if progress > 0.1 { Darwin._exit(0) }
+                }
+                throw QError("The synthetic preview did not reach the interruption")
+            } else if args.count == 3 && args[1] == "--preview-only" {
+                try await testMemoryPreview(dir: URL(fileURLWithPath: args[2], isDirectory: true))
+            } else if args.count == 3 && args[1] == "--abandon-take" {
+                let take = MicTake()
+                try take.begin(at: URL(fileURLWithPath: args[2], isDirectory: true).appendingPathComponent("Take.wav"))
+                try require(take.consume(buffer(seconds: 0.1)).error == nil, "Synthetic write failed")
+                withExtendedLifetime(take) { Darwin._exit(0) }
+            } else if args.count == 2 && args[1] == "--gain-only" {
+                try await checkGainCalibration()
+            } else if args.count == 3 && args[1] == "--lifecycle-only" {
+                try await testSessionLifecycle(dir: URL(fileURLWithPath: args[2], isDirectory: true))
+            } else {
+                try await run()
+            }
+        }
         catch {
             print("FAIL microphone tests: \(error.localizedDescription)")
             Darwin.exit(1)
         }
+    }
+
+    @MainActor private static func checkNarrationCopy(_ source: URL, stereo: URL, in dir: URL) async throws {
+        let fm = FileManager.default
+        let folder = dir.appendingPathComponent("Shared exports")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        try ACLFixture.allow(folder, inheritable: true)
+        let controller = MicController(id: "narration", notifications: NotificationCenter(), authorize: { false },
+                                       startInput: { _, _, _, _, _, _ in throw QError("Unexpected device access") })
+        let original = try Data(contentsOf: source)
+        controller.result = source
+        controller.cleanNarration(in: folder)
+        controller.stop()
+        try await eventually { controller.activity == .idle }
+        try require(try fm.contentsOfDirectory(atPath: folder.path).isEmpty, "Cancelled cleanup published a file")
+        controller.cleanNarration(in: folder)
+        controller.cleanNarration(in: folder)
+        try await eventually { controller.activity == .idle }
+        guard let clean = controller.cleanedTake else { throw QError("Missing copy. \(controller.error ?? "")") }
+        try require(try read(clean).count == read(source).count, "Speech cleanup changed the length")
+        try require(try read(clean) != read(source), "The denoiser returned the original samples")
+        try requirePrivate(clean, mode: 0o600)
+        try require(controller.result == source, "The original take should still be available")
+        try require(try Data(contentsOf: source) == original, "Speech cleanup changed the original")
+        controller.cleanNarration(in: folder)
+        try require(controller.activity == .idle, "Repeated cleanup of the same copy")
+        controller.result = stereo
+        controller.cleanNarration(in: folder)
+        try await eventually { controller.activity == .idle }
+        try require(controller.error != nil && controller.cleanedTake == nil, "Accepted an unsupported file")
+        try require(try fm.contentsOfDirectory(atPath: folder.path) == [clean.lastPathComponent],
+                    "Unexpected audio files left behind")
+        print("PASS optional speech copy, length, cancellation, private output and unchanged original")
     }
 
     static func run() async throws {
@@ -114,6 +337,10 @@ enum MicrophoneTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         func url(_ name: String) -> URL { dir.appendingPathComponent(name + ".wav") }
 
+        try await checkGainCalibration()
+        try await testSessionLifecycle(dir: dir)
+        try await testMemoryPreview(dir: dir)
+        try storageSafety(in: dir)
         try checkMutedMonitor(at: url("monitor"))
         try await testLiveControls(destination: url("live-controls"))
         try await testLiveVoice(rate: 48_000, channels: 1, initialPitch: 0, destination: url("voice-mono"))
@@ -162,6 +389,7 @@ enum MicrophoneTests {
         let renderer = MicRenderer()
         let stereo = url("stereo")
         try save(buffer(rate: 44_100, channels: 2), stereo)
+        try await checkNarrationCopy(original, stereo: stereo, in: dir)
         try await renderer.render(input: stereo, output: url("boost"), tuning: .init(gain: 6), preview: false)
         let boost = try read(url("boost"), channels: 2)
         try require(abs(frequency(boost) - 440) <= 2, "Pitch changed during resampling")
@@ -196,6 +424,25 @@ enum MicrophoneTests {
             throw QError("Existing file overwritten")
         } catch let error as QError { try require(error.message.contains("already exists"), error.message) }
         _ = try read(original)
+        let collision = url("late-arrival")
+        let marker = Data("a different process saved this".utf8)
+        do {
+            try await renderer.render(input: stereo, output: collision, tuning: .init(), preview: false) { value in
+                if value > 0.1 { try? marker.write(to: collision, options: .withoutOverwriting) }
+            }
+            throw QError("Render published over a file that arrived while rendering")
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {}
+        try require(try Data(contentsOf: collision) == marker, "Render overwrote a late arrival")
+        let link = url("dangling"), missing = url("missing")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: missing)
+        do {
+            try await renderer.render(input: original, output: link, tuning: .init(), preview: true)
+            throw QError("Rendered through a dangling link")
+        } catch let error as QError { try require(error.message.contains("already exists"), error.message) }
+        try require(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == missing.path,
+                    "Replaced a dangling link")
+        try require(!FileManager.default.fileExists(atPath: missing.path), "Followed a dangling link")
+        print("PASS file renders publish verified WAVs without clobbering late arrivals or links")
         try await testLocalModel(renderer: renderer, stereo: stereo, long: url("long"), dir: dir)
         try testLocalStream(timeout: false)
         try testLocalStream(timeout: true)
@@ -784,5 +1031,428 @@ private extension MicrophoneTests {
         try require(stopped.error == nil && stopped.url == nil, "Unexpected output during monitoring")
         try require(position == 99_840 && longest < 8 && largest < 0.025, "Discontinuity while adjusting input gain")
         print(String(format: "PASS 12 live gain changes, longest digital silence %d frames, largest sample step %.5f", longest, largest))
+    }
+}
+
+private extension MicrophoneTests {
+    // Let Core Audio inspect the WAV entirely through memory callbacks. No
+    // player or hardware output is created by these checks.
+    static func previewSamples(_ wav: Data, channels: UInt32, frames: Int) throws -> [[Float]] {
+        let data = wav as NSData
+        let context = Unmanaged.passUnretained(data).toOpaque()
+        var file: AudioFileID?
+        let status = AudioFileOpenWithCallbacks(context, { context, offset, requested, output, actual in
+            let data = Unmanaged<NSData>.fromOpaque(context).takeUnretainedValue()
+            guard offset >= 0, offset <= Int64(data.length) else { actual.pointee = 0; return noErr }
+            let count = min(Int(requested), data.length - Int(offset))
+            data.getBytes(output, range: NSRange(location: Int(offset), length: count))
+            actual.pointee = UInt32(count)
+            return noErr
+        }, nil, { context in
+            Int64(Unmanaged<NSData>.fromOpaque(context).takeUnretainedValue().length)
+        }, nil, kAudioFileWAVEType, &file)
+        try require(status == noErr && file != nil, "Core Audio could not open the memory WAV")
+        let handle = file!
+        defer { AudioFileClose(handle); withExtendedLifetime(data) {} }
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try require(AudioFileGetProperty(handle, kAudioFilePropertyDataFormat, &size, &format) == noErr &&
+                    format.mSampleRate == 48_000 && format.mChannelsPerFrame == channels &&
+                    format.mBitsPerChannel == 16 && format.mFormatID == kAudioFormatLinearPCM,
+                    "Unexpected memory WAV format")
+        try require(wav.count == 44 + frames * Int(channels) * 2, "Unexpected memory WAV length")
+        var samples = Array(repeating: [Float](), count: Int(channels))
+        for channel in samples.indices { samples[channel].reserveCapacity(frames) }
+        wav.withUnsafeBytes { bytes in
+            for frame in 0..<frames {
+                for channel in samples.indices {
+                    let offset = 44 + (frame * Int(channels) + channel) * 2
+                    let value = Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: Int16.self))
+                    samples[channel].append(Float(value) / 32768)
+                }
+            }
+        }
+        return samples
+    }
+
+    @MainActor static func testMemoryPreview(dir parent: URL) async throws {
+        let fm = FileManager.default
+        let dir = parent.appendingPathComponent("preview-fixture-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: dir) }
+        let input = dir.appendingPathComponent("synthetic.wav")
+        try save(buffer(rate: 44_100, channels: 2), input)
+        let renderer = MicRenderer()
+        let preview = try await renderer.preview(input: input, tuning: .init(gain: 6))
+        let stereo = try previewSamples(preview, channels: 2, frames: 48_000)
+        try require(abs(frequency(stereo[0]) - 440) <= 2 && abs((stereo[0].max() ?? 0) - 0.4) < 0.02,
+                    "Memory preview changed pitch or gain")
+        try require(stereo[1].allSatisfy { abs($0) < 0.001 }, "Memory preview leaked into the silent channel")
+
+        let fixture = VoiceFixture(invert: true)
+        let model = try MicAI(port: "18888") { try fixture.handle($0, $1) }
+        let mono = try await renderer.preview(input: input, tuning: .init(), model: model)
+        let converted = try previewSamples(mono, channels: 1, frames: 48_000)[0]
+        try require(fixture.count > 0 && abs(frequency(converted) - 440) <= 2 &&
+                    (converted.min() ?? 0) < -0.08, "Memory model preview failed")
+
+        let cancelled = Task {
+            try await renderer.preview(input: input, tuning: .init()) { value in
+                if value > 0.1 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do { _ = try await cancelled.value; throw QError("Preview ignored cancellation") }
+        catch is CancellationError {}
+        try require(try fm.contentsOfDirectory(atPath: dir.path) == ["synthetic.wav"],
+                    "Preview wrote a file or left a temporary directory")
+
+        // Interrupt rendering without running any cleanup. No output or
+        // temporary preview folder should have been created.
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        child.arguments = ["--abandon-preview", input.path]
+        try child.run()
+        child.waitUntilExit()
+        try require(child.terminationStatus == 0 &&
+                    (try fm.contentsOfDirectory(atPath: dir.path)) == ["synthetic.wav"],
+                    "An interrupted preview left files behind")
+
+        let exportFolder = dir.appendingPathComponent("Nested export folder")
+        let exported = try await renderer.export(input: input, folder: exportFolder, tuning: .init(),
+                                                 model: nil, progress: { _ in })
+        try require(exported.lastPathComponent.hasPrefix("synthetic-voice-") && exported.pathExtension == "wav",
+                    "Incorrect rendered filename")
+        try require(try AVAudioFile(forReading: exported).length > 0, "Empty file export")
+
+        let long = dir.appendingPathComponent("long.wav")
+        try save(buffer(rate: 16_000, seconds: 21), long)
+        let limited = try await renderer.preview(input: long, tuning: .init(echo: 30))
+        let echo = try previewSamples(limited, channels: 1, frames: 960_000 + Int(MicChain.echoTailFrames))[0]
+        try require((echo.suffix(3000).max() ?? 0) > 0.01, "Memory preview lost the echo tail")
+
+        // A later short preview must have its own header and complete PCM
+        // payload. The earlier Data can still be in use by the player.
+        let next = try await renderer.preview(input: input, tuning: .init())
+        try require(next.count == 44 + 48_000 * 4 &&
+                    limited.count == 44 + (960_000 + Int(MicChain.echoTailFrames)) * 2,
+                    "Preview sizes carried over between requests")
+        _ = try previewSamples(limited, channels: 1, frames: 960_000 + Int(MicChain.echoTailFrames))
+
+        // Hold an intentionally uncooperative preview after cancellation.
+        // Quit may proceed without waiting, and a late result cannot play.
+        let gate = MicLifecycleGate()
+        let controller = MicController(id: "voice", notifications: NotificationCenter(), authorize: { false },
+            startInput: { _, _, _, _, _, _ in throw QError("Unexpected microphone start") },
+            previewWork: { _ = await gate.wait(); throw QError("Synthetic delayed preview failure") })
+        controller.useFile = true
+        controller.source = input
+        controller.render(preview: true)
+        try await eventually { gate.waiting }
+        var quitReturned = false
+        let quit = Task { await MicController.prepareForQuit(); quitReturned = true }
+        defer { gate.release() }
+        try await eventually { quitReturned }
+        try require(controller.activity == .rendering, "The stalled preview unexpectedly finished")
+        gate.release()
+        await quit.value
+        try await eventually { controller.activity == .idle }
+        try require(controller.error == nil, "A canceled preview reported a stale failure")
+        print("PASS memory WAV decoding, stereo, model, cancellation, no preview files, and nonblocking preview quit")
+    }
+}
+
+// A manually released boundary lets the fixture complete authorization or startup
+// after the session has already been stopped.
+@MainActor
+private final class MicLifecycleGate {
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private(set) var resumed = false
+    var waiting: Bool { continuation != nil }
+
+    func wait() async -> Bool {
+        let value = await withCheckedContinuation { continuation = $0 }
+        resumed = true
+        return value
+    }
+
+    func release() {
+        let pending = continuation
+        continuation = nil
+        pending?.resume(returning: true)
+    }
+}
+
+@MainActor
+private final class WeakMicController {
+    weak var value: MicController?
+    init(_ value: MicController?) { self.value = value }
+}
+
+private extension MicrophoneTests {
+    @MainActor static func eventually(_ condition: () -> Bool) async throws {
+        for _ in 0..<2000 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        throw QError("Timed out waiting for the offline lifecycle fixture")
+    }
+
+    @MainActor static func testSessionLifecycle(dir parent: URL) async throws {
+        let dir = parent.appendingPathComponent("mic-lifecycle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // A permission response may arrive after sleep and must never start input.
+        let pendingCenter = NotificationCenter()
+        let permission = MicLifecycleGate()
+        var starts = 0
+        var waiting: MicController? = MicController(id: "microphone", notifications: pendingCenter, authorize: {
+            await permission.wait()
+        }, startInput: { _, _, _, _, _, _ in starts += 1 })
+        waiting?.record()
+        try await eventually { permission.waiting }
+        pendingCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try await eventually { waiting?.activity == .idle }
+        try require(waiting?.error?.contains("Start it again") == true && waiting?.result == nil,
+                    "Pending permission did not stop with an explanation")
+        permission.release()
+        try await eventually { permission.resumed }
+        for _ in 0..<10 { await Task.yield() }
+        pendingCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        for _ in 0..<10 { await Task.yield() }
+        try require(starts == 0 && waiting?.activity == .idle, "Late permission or wake started input")
+        let weakWaiting = WeakMicController(waiting)
+        waiting = nil
+        try await eventually { weakWaiting.value == nil }
+        pendingCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+
+        // Start the real graph on an offline player, then hold the startup
+        // completion while the display sleeps. The captured take must survive.
+        let center = NotificationCenter()
+        let startup = MicLifecycleGate()
+        let signal = buffer(seconds: 0.6)
+        let engine = AVAudioEngine()
+        try engine.enableManualRenderingMode(.offline, format: signal.format, maximumFrameCount: 4096)
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        let output = dir.appendingPathComponent("lifecycle-starting.wav")
+        func play(_ node: AVAudioPlayerNode) {
+            node.scheduleBuffer(signal, at: nil)
+            node.play()
+        }
+        var lateUpdate: (@Sendable (MicReading) -> Void)?
+        var active: MicController? = MicController(id: "narration", notifications: center, authorize: { true },
+            startInput: { live, _, _, tuning, _, update in
+                starts += 1
+                lateUpdate = update
+                try await live.start(engine: engine, source: player, format: signal.format, voice: false,
+                                     tuning: tuning, destination: output, update: update)
+                play(player)
+                _ = await startup.wait()
+            })
+        active?.record()
+        try await eventually { startup.waiting }
+        guard let block = AVAudioPCMBuffer(pcmFormat: signal.format, frameCapacity: 4096) else {
+            throw QError("No offline lifecycle buffer")
+        }
+        var frames = 0
+        while frames < 12_345 {
+            let count = AVAudioFrameCount(min(4096, 12_345 - frames))
+            try require(try engine.renderOffline(count, to: block) == .success && block.frameLength == count,
+                        "Offline lifecycle render failed")
+            frames += Int(count)
+        }
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        try await eventually { active?.activity == .idle }
+        try require(active?.result == output && active?.error?.contains("Partial recording saved") == true && !engine.isRunning,
+                    "Sleep failed to finalize the startup take")
+        let recorded = try read(output, frames: 12_345)
+        try require((recorded.max() ?? 0) > 0.19, "Sleep discarded recorded audio")
+        startup.release()
+        try await eventually { startup.resumed }
+        lateUpdate?(MicReading(error: "Stale input callback"))
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        for _ in 0..<20 { await Task.yield() }
+        try require(active?.activity == .idle && active?.result == output &&
+                    active?.error?.contains("Partial recording saved") == true && starts == 1,
+                    "Late startup or callback changed the stopped session")
+        player.stop()
+        let weakActive = WeakMicController(active)
+        active = nil
+        try await eventually { weakActive.value == nil }
+
+        // An opened take with no rendered samples is removed and explained.
+        let emptyCenter = NotificationCenter()
+        let emptyGate = MicLifecycleGate()
+        let emptyEngine = AVAudioEngine()
+        try emptyEngine.enableManualRenderingMode(.offline, format: signal.format, maximumFrameCount: 4096)
+        let emptyPlayer = AVAudioPlayerNode()
+        emptyEngine.attach(emptyPlayer)
+        let emptyOutput = dir.appendingPathComponent("lifecycle-empty.wav")
+        let empty = MicController(id: "microphone", notifications: emptyCenter, authorize: { true },
+            startInput: { live, _, _, tuning, _, update in
+                try await live.start(engine: emptyEngine, source: emptyPlayer, format: signal.format, voice: false,
+                                     tuning: tuning, destination: emptyOutput, update: update)
+                _ = await emptyGate.wait()
+            })
+        empty.record()
+        try await eventually { emptyGate.waiting }
+        emptyCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try await eventually { empty.activity == .idle }
+        try require(empty.result == nil && empty.error?.contains("No samples") == true &&
+                    !FileManager.default.fileExists(atPath: emptyOutput.path) && !emptyEngine.isRunning,
+                    "Empty interrupted recording was not cleaned up or explained")
+        emptyGate.release()
+        try await eventually { emptyGate.resumed }
+
+        // A paused recording is finalized with only its pre-pause samples.
+        let pausedCenter = NotificationCenter()
+        let pausedEngine = AVAudioEngine()
+        try pausedEngine.enableManualRenderingMode(.offline, format: signal.format, maximumFrameCount: 4096)
+        let pausedPlayer = AVAudioPlayerNode()
+        pausedEngine.attach(pausedPlayer)
+        let pausedOutput = dir.appendingPathComponent("lifecycle-paused.wav")
+        var sessionLive: MicLiveEngine?
+        let paused = MicController(id: "microphone", notifications: pausedCenter, authorize: { true },
+            startInput: { live, _, _, tuning, _, update in
+                sessionLive = live
+                try await live.start(engine: pausedEngine, source: pausedPlayer, format: signal.format, voice: false,
+                                     tuning: tuning, destination: pausedOutput, update: update)
+                play(pausedPlayer)
+            })
+        paused.record()
+        try await eventually { paused.activity == .recording }
+        for _ in 0..<3 {
+            try require(try pausedEngine.renderOffline(4096, to: block) == .success, "Paused fixture render failed")
+        }
+        paused.setPaused(true)
+        if let sessionLive { _ = await sessionLive.pause(true) }
+        try require(try pausedEngine.renderOffline(4096, to: block) == .success, "Paused fixture render failed")
+        pausedCenter.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        try await eventually { paused.activity == .idle }
+        try require(paused.result == pausedOutput && !pausedEngine.isRunning, "Inactive session left input running")
+        let retained = try read(pausedOutput, frames: 12_288)
+        try require((retained.max() ?? 0) > 0.19, "Paused take lost its saved audio")
+        pausedPlayer.stop()
+        print("PASS offline session sleep, pending permission, late startup, paused take and observer disposal")
+    }
+}
+
+@MainActor
+private final class GainStartFixture {
+    var count = 0
+    var callback: (@Sendable (MicReading) -> Void)?
+    var monitoring = false
+    var recording = false
+    var calibration = false
+}
+
+private extension MicrophoneTests {
+    @MainActor static func checkGainCalibration() async throws {
+        var whole = MicGainBlocks(), split = MicGainBlocks()
+        var samples = [Float](repeating: 0.125, count: 240_123)
+        samples[479] = -0.5
+        samples.withUnsafeBufferPointer { all in
+            whole.append(all)
+            var i = 0
+            while i < all.count {
+                let n = min(137, all.count - i)
+                split.append(UnsafeBufferPointer(start: all.baseAddress!.advanced(by: i), count: n))
+                i += n
+            }
+        }
+        try require(whole.filled == 500 && whole.blocks == split.blocks && whole.peak == 0.5,
+                    "Calibration depends on buffer boundaries")
+        let measured = try await sampleGain(rate: 48_000, channels: 1)
+        _ = try await sampleGain(rate: 44_100, channels: 2)
+
+        let starts = GainStartFixture()
+        let controller = MicController(id: "narration", notifications: NotificationCenter(), authorize: { true },
+            startInput: { _, _, _, tuning, request, update in
+                starts.count += 1; starts.monitoring = tuning.listen; starts.recording = request.recordingStem != nil
+                starts.calibration = request == .measureGain; starts.callback = update
+            })
+        controller.tuning.gain = 4
+        controller.tuning.listen = true
+        controller.start(.measureGain)
+        try await eventually { controller.activity == .measuringGain }
+        try require(starts.count == 1 && starts.calibration && !starts.monitoring && !starts.recording,
+                    "Calibration recorded or monitored")
+        controller.record()
+        try require(controller.activity == .measuringGain, "Recording started during calibration")
+        starts.callback?(MicReading(calibration: measured))
+        try await eventually { controller.activity == .idle }
+        try require(controller.suggestedGain == 13.5 && controller.tuning.gain == 4,
+                    "Gain was applied without consent")
+        controller.applySuggestedGain()
+        try require(controller.tuning.gain == 13.5 && controller.suggestedGain == nil, "Apply failed")
+        controller.start(.measureGain)
+        try await eventually { controller.activity == .measuringGain }
+        let late = starts.callback
+        controller.stopForInactiveSession()
+        try await eventually { controller.activity == .idle }
+        late?(MicReading(calibration: measured))
+        for _ in 0..<20 { await Task.yield() }
+        try require(controller.suggestedGain == nil && starts.count == 2, "Late calibration was accepted")
+        controller.start(.measureGain)
+        try await eventually { controller.activity == .measuringGain }
+        starts.callback?(MicReading(calibration: measured))
+        try await eventually { controller.suggestedGain != nil }
+        controller.device = 111
+        try require(controller.suggestedGain == nil, "A new input inherited a previous measurement")
+        print("PASS synthetic pre-gain calibration, bounded suggestion, opt-in and interruption")
+    }
+
+    // Both endpoints are in memory. Manual mode never opens an audio device.
+    private static func sampleGain(rate: Double, channels: UInt32) async throws -> MicGainSample {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let engine = AVAudioEngine()
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
+        let signal = buffer(rate: rate, seconds: 6, channels: channels, amplitude: 0.03)
+        signal.floatChannelData![0].update(repeating: 0.0001, count: Int(rate))
+        if channels == 2 {
+            signal.floatChannelData![1].update(from: signal.floatChannelData![0], count: Int(signal.frameLength))
+        }
+        let source = AVAudioPlayerNode()
+        engine.attach(source)
+        let chain = try MicChain(engine: engine, source: source, sourceFormat: signal.format, format: format,
+                                 voice: false, tuning: MicTuning(gain: 12), interactive: true)
+        try chain.observe(MicTake(), calibrate: true)
+        defer { source.stop(); engine.stop(); chain.stopObserving() }
+        try engine.start()
+        func play() {
+            source.scheduleBuffer(signal, at: nil)
+            source.play()
+        }
+        play()
+        let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
+        var rendered = 0, measured: MicGainSample?
+        while rendered < 48_000 * 6 {
+            let count = min(4096, 48_000 * 6 - rendered)
+            try require(try engine.renderOffline(AVAudioFrameCount(count), to: out) == .success, "Render failed")
+            rendered += count
+            let reading = chain.drain()
+            if let error = reading?.error { throw QError(verbatim: error) }
+            if let sample = reading?.calibration { measured = sample }
+        }
+        if measured == nil {
+            for _ in 0..<100 {
+                try await Task.sleep(for: .milliseconds(10))
+                let reading = chain.drain()
+                if let error = reading?.error { throw QError(verbatim: error) }
+                if let sample = reading?.calibration { measured = sample; break }
+            }
+        }
+        guard let measured else { throw QError("Calibration tap never completed.") }
+        // AVAudioMixerNode can use an equal-power fold for dual mono.
+        // The meter must follow the actual mono mix before the +12 dB EQ.
+        let scale: Float = channels == 2 && measured.peak > 0.036 ? sqrt(2) : 1
+        try require(abs(measured.peak - 0.03 * scale) < 0.0002 &&
+                    abs(measured.blocks[0] - 0.0001 * scale) < 0.00001 &&
+                    abs(measured.blocks[200] - 0.03 * scale / sqrt(2)) < 0.0006,
+                    "Incorrect pre-gain meter at \(rate) Hz, peak \(measured.peak), RMS \(measured.blocks[200])")
+        try require(chain.drain()?.calibration == nil, "Calibration delivered twice")
+        try require(try await MicGainSuggestion.tune(measured) == (scale > 1 ? 10.5 : 13.5), "Incorrect suggested gain")
+        return measured
     }
 }

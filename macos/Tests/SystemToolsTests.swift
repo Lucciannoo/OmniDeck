@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-// Compile with Shared.swift and SystemTools.swift. All inputs are synthetic.
+// Run with python3 macos/test.py QUANT.app --only SystemToolsTests. All inputs are synthetic.
 // No external traffic, user input, Accessibility requests or display changes.
 @main
 enum SystemToolsTests {
@@ -132,7 +132,7 @@ enum SystemToolsTests {
         let policy = ["-p", "(version 1) (allow default) (deny network*)"]
         guard let help = try? await Q.run(sandbox, policy + ["/usr/bin/networkQuality", "-h"]),
               help.contains("-C"), help.contains("-c"), help.contains("-M") else {
-            print("netcheck: sandboxed networkQuality fixture unavailable on this host.")
+            print("SKIP check · Isolated networkQuality fixture unavailable on this host.")
             return
         }
         let config = scratch.appendingPathComponent("invalid.json")

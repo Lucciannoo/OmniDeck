@@ -1,5 +1,5 @@
 // Swift passes each argument separately. Reserve stdout for the result path
-// or a JSON array, so accents, whitespace and shell metacharacters survive.
+// or a structured reply. Never include a pasted URL or QR payload in argv.
 #[cfg(target_os = "macos")]
 use quant::{
     document,
@@ -32,6 +32,14 @@ fn arguments() -> Result<Vec<String>> {
 }
 
 #[cfg(target_os = "macos")]
+fn request(limit: u64) -> Result<Option<String>> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    std::io::stdin().take(limit + 1).read_to_end(&mut data).map_err(engine::err)?;
+    Ok(if data.len() as u64 > limit { None } else { String::from_utf8(data).ok() })
+}
+
+#[cfg(target_os = "macos")]
 fn execute(args: &[String]) -> Result<String> {
     let (json, args) = match args {
         [flag, rest @ ..] if flag == "--json" => (true, rest),
@@ -40,6 +48,37 @@ fn execute(args: &[String]) -> Result<String> {
     match args {
         [arg] if arg == "--version" => {
             return Ok(format!("quant-mac-engine {}", env!("CARGO_PKG_VERSION")));
+        }
+        [flag] if flag == "--tune-narration" => {
+            let input = request(16 * 1024)?.ok_or("Invalid narration measurement.")?;
+            return engine::tune_narration(&input);
+        }
+        [flag] if flag == "--clean-narration" => {
+            let input = request(8192)?.ok_or("Invalid narration request.")?;
+            return engine::clean_narration(&input, &CANCEL);
+        }
+        [flag, kind, source, option] if matches!(flag.as_str(), "--thumbnail" | "--thumbnail-png") => {
+            // Replace this process so Swift can cancel FFmpeg directly and
+            // receive image bytes on the same descriptor without a temp file.
+            use std::os::unix::process::CommandExt;
+            let mut command = engine::thumbnail_command(kind, Path::new(source), option, flag == "--thumbnail-png")?;
+            return Err(engine::err(command.exec()));
+        }
+        [flag, kind, option] if flag == "--download-plan" => {
+            let Some(source) = request(8192)? else { return Ok("null".into()) };
+            return engine::download_plan(&Job { kind: kind.clone(), source, option: option.clone() });
+        }
+        [flag] if flag == "--qr-modules" => {
+            // At most a 177 × 177 grid without borders. Share the encoder
+            // with file exports and keep the preview independent of PNG scale.
+            let Some(code) = request(5596)?.and_then(|s| engine::qr_symbol(&s).ok()) else {
+                return Ok("null".into());
+            };
+            let mut reply = format!("{}\n", code.width());
+            reply.extend(code.into_colors().into_iter().map(|pixel| {
+                if pixel == qrcode::Color::Dark { '1' } else { '0' }
+            }));
+            return Ok(reply);
         }
         [flag, name] if flag == "--check" && name == "voicesplit" => {
             workshop::check_local_models()?;
@@ -117,6 +156,7 @@ fn main() -> ExitCode {
         Err(error) => {
             let message = match error.as_str() {
                 "fit-limit" => "The file cannot fit this size. Choose a larger limit.".into(),
+                "unmeasured-loudness" => "Could not measure loudness. Choose a longer recording with audible sound.".into(),
                 "clean-unavailable" => "A clean copy is unavailable for this clip.".into(),
                 "paper-poppler" => "PDF rendering needs Poppler (pdftoppm).".into(),
                 "paper-tesseract" => "Scanned PDF text recognition needs Tesseract.".into(),

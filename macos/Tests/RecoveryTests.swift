@@ -1,4 +1,4 @@
-// Compile with Shared.swift and Recovery.swift. Pass an existing scratch folder.
+// Run with python3 macos/test.py QUANT.app --only RecoveryTests. Pass an existing scratch folder.
 // All inputs are synthetic. The Trash operation itself is never invoked.
 import Foundation
 import Darwin
@@ -6,12 +6,12 @@ import Darwin
 @main
 enum RecoveryTests {
     static func check(_ condition: Bool, _ message: String) throws {
-        guard condition else { throw QError(message) }
+        guard condition else { throw QError(verbatim: message) }
     }
 
     static func rejects(_ message: String, _ block: @Sendable () async throws -> Void) async throws {
         do { try await block() } catch { return }
-        throw QError(message)
+        throw QError(verbatim: message)
     }
 
     static func requiresRescan(_ app: RecoveryDisk.AppInfo, disk: RecoveryDisk) async throws {
@@ -50,7 +50,7 @@ enum RecoveryTests {
         try fm.setAttributes([.immutable: true], ofItemAtPath: source.path)
         let existing = output.appendingPathComponent(source.lastPathComponent)
         try Data("keep".utf8).write(to: existing)
-        let restored = try await disk.recover(source, to: output)
+        let restored = (try await disk.recover(source, to: output)).url
         try check(restored.lastPathComponent == "Locked (2).bin", "Locked-file conflict handling failed.")
         try check(try Data(contentsOf: existing) == Data("keep".utf8), "Overwrote an existing file.")
         for item in [source, restored] {
@@ -66,6 +66,29 @@ enum RecoveryTests {
         print("Restore: \(bytes.count) bytes, permissions, timestamp, extended attribute and Finder locks preserved.")
     }
 
+    static func verifyLockWarning(_ root: URL) async throws {
+        let fm = FileManager.default
+        let source = root.appendingPathComponent("Locked warning.bin")
+        let destination = root.appendingPathComponent("Warning output", isDirectory: true)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
+        let bytes = Data("Synthetic locked copy".utf8)
+        try bytes.write(to: source)
+        try fm.setAttributes([.immutable: true], ofItemAtPath: source.path)
+        defer { try? fm.setAttributes([.immutable: false], ofItemAtPath: source.path) }
+
+        // Simulate the OS refusing to restore the copied file's Finder lock.
+        let disk = RecoveryDisk(restoreFlags: { _, _ in -1 })
+        let copy = try await disk.recover(source, to: destination)
+        try check(copy.warning?.contains("Finder lock") == true, "Missing post-copy warning.")
+        try check(try Data(contentsOf: copy.url) == bytes, "Published copy was lost.")
+        try check(try fm.attributesOfItem(atPath: source.path)[.immutable] as? Bool == true, "Source lock changed.")
+        var batch = RecoveryBatch()
+        batch.prepare(count: 1)
+        batch.record(.success(copy))
+        batch.prepare(count: 1)
+        try check(batch.current == nil && batch.failures.isEmpty, "Published copy would be retried.")
+    }
+
     static func verifyBatch(_ source: URL, destination: URL, disk: RecoveryDisk) async throws {
         let fm = FileManager.default
         let count = 900
@@ -76,20 +99,20 @@ enum RecoveryTests {
             if i.isMultiple(of: 8) { try fm.setAttributes([.immutable: true], ofItemAtPath: file.path) }
         }
         let clock = ContinuousClock()
-        for cancel in [true, false] {
-            let task = Task.detached { try await disk.recover(source, to: destination) }
+        enum Event { case cancellation, sourceChange, movedDestination }
+        for event in [Event.cancellation, .sourceChange, .movedDestination] {
+            let stage = try QExportStage(in: destination, allowAlias: false)
+            let worker = RecoveryDisk(makeStage: { _ in stage })
+            let task = Task.detached { try await worker.recover(source, to: destination) }
             let start = clock.now
-            // Observe a real, partially copied tree. Do not rely on a fixed delay to cancel.
+            // Wait until at least one of the nested locked files has been copied.
             var observed = 0
-            while start.duration(to: clock.now) < .seconds(10) {
-                let entries = try fm.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
-                if let stage = entries.first(where: { $0.lastPathComponent.hasPrefix(".quant-restore-") }),
-                   let files = try? fm.contentsOfDirectory(atPath: stage.appendingPathComponent("item").path),
+            while start.duration(to: clock.now) < .seconds(10), stage.isOriginal {
+                if let files = try? fm.contentsOfDirectory(atPath: stage.dataURL.path),
                    files.contains(where: { Int($0.dropFirst(7))?.isMultiple(of: 8) == true }) {
                     observed = files.count
                     break
                 }
-                if !entries.isEmpty && !entries.contains(where: { $0.lastPathComponent.hasPrefix(".quant-restore-") }) { break }
                 try await Task.sleep(for: .milliseconds(1))
             }
             if observed == 0 {
@@ -97,23 +120,34 @@ enum RecoveryTests {
                 _ = await task.result
                 throw QError("Could not observe the in-progress folder copy.")
             }
-            if cancel {
-                task.cancel()
-            } else {
+            let moved = destination.deletingLastPathComponent().appendingPathComponent("Moved")
+            switch event {
+            case .cancellation: task.cancel()
+            case .sourceChange:
                 try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)], ofItemAtPath: source.path)
+            case .movedDestination:
+                try fm.moveItem(at: destination, to: moved)
+                try fm.createDirectory(at: destination, withIntermediateDirectories: false)
             }
             switch await task.result {
             case .success:
                 throw QError("An interrupted or changed copy was published.")
             case .failure(let error):
-                try check(cancel ? error is CancellationError : error.localizedDescription.contains("source changed"),
-                          "Unexpected interruption error: \(error)")
+                switch event {
+                case .cancellation: try check(error is CancellationError, "Unexpected cancellation error \(error)")
+                case .sourceChange: try check(error.localizedDescription.contains("source changed"), "Unexpected source error \(error)")
+                case .movedDestination: try check(error is RecoveryDisk.DestinationChanged, "Unexpected folder error \(error)")
+                }
             }
+            try check(!fm.fileExists(atPath: stage.workspace.path), "Private restoration data remained.")
             try check(try fm.contentsOfDirectory(atPath: destination.path).isEmpty, "A partial folder or staging data remained.")
-            print("Restore: \(cancel ? "cancel" : "source change") after \(observed) entries, clean target in \(start.duration(to: clock.now)).")
+            if event == .movedDestination {
+                try check(try fm.contentsOfDirectory(atPath: moved.path).isEmpty, "Left work in the renamed folder.")
+            }
+            print("Restore: \(event) after \(observed) entries, clean target in \(start.duration(to: clock.now)).")
         }
         let start = clock.now
-        let restored = try await disk.recover(source, to: destination)
+        let restored = (try await disk.recover(source, to: destination)).url
         try check(try fm.contentsOfDirectory(atPath: restored.path).count == count, "Missing batch files.")
         for i in 0..<count {
             let file = restored.appendingPathComponent("record-\(i)")
@@ -153,7 +187,7 @@ enum RecoveryTests {
             do { batch.record(.success(try await disk.recover(files[i], to: destination))) }
             catch { batch.record(.failure(error)) }
         }
-        let before = batch.results.compactMap { try? $0.get() }
+        let before = batch.results.compactMap { try? $0.get().url }
         try check(before.count == 70, "Expected 70 completed copies before the interruption.")
         batch.prepare(count: count)
         try check(batch.queue == missing.filter { $0 < 75 }.sorted() + Array(75..<count),
@@ -181,7 +215,7 @@ enum RecoveryTests {
         while let i = batch.current {
             batch.record(.success(try await disk.recover(files[i], to: destination)))
         }
-        let completed = try batch.results.map { try $0.get() }
+        let completed = try batch.results.map { try $0.get().url }
         batch.prepare(count: count)
         try check(batch.current == nil && batch.queue.isEmpty && batch.results.count == count,
                   "Starting a completed job again would duplicate successful copies.")
@@ -239,10 +273,28 @@ enum RecoveryTests {
             }
         }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: downloads.path)
-        try await disk.checkDestination(downloads, for: [file, missing, backup])
+        let chosen = try await disk.checkDestination(downloads, for: [file, missing, backup])
         try check(try fm.contentsOfDirectory(atPath: downloads.path).isEmpty, "Validation wrote to the destination.")
-        let copy = try await disk.recover(file, to: downloads)
+        let copy = (try await disk.recover(file, to: downloads, matching: chosen)).url
         try check(try Data(contentsOf: file) == payload && Data(contentsOf: copy) == payload, "Lost source or copy data.")
+        // Adding a file changes the directory timestamp. Moving the folder aside
+        // and creating a different one under its old name must stop the batch.
+        try await disk.checkDestination(downloads, for: [file], matching: chosen)
+        let moved = root.appendingPathComponent("Previous downloads", isDirectory: true)
+        try fm.moveItem(at: downloads, to: moved)
+        try fm.createDirectory(at: downloads, withIntermediateDirectories: false)
+        do {
+            _ = try await disk.recover(file, to: downloads, matching: chosen)
+            throw QError("Copied to a replacement folder without asking.")
+        } catch is RecoveryDisk.DestinationChanged {}
+        do {
+            try await disk.checkDestination(downloads, for: [file], matching: chosen)
+            throw QError("Resumed into a replacement folder without asking.")
+        } catch is RecoveryDisk.DestinationChanged {}
+        try check(try fm.contentsOfDirectory(atPath: downloads.path).isEmpty, "Modified a replacement folder.")
+        let reselected = try await disk.checkDestination(downloads, for: [file])
+        let replacement = (try await disk.recover(file, to: downloads, matching: reselected)).url
+        try check(try Data(contentsOf: replacement) == payload, "Couldn't explicitly choose a new destination.")
         for (url, hint) in [(missing, "backup"), (trash.appendingPathComponent("Missing"), "Put Back")] {
             do {
                 _ = try await disk.recover(url, to: downloads)
@@ -362,9 +414,15 @@ enum RecoveryTests {
         try payload.write(to: item)
         try Data("Keep".utf8).write(to: existing)
         try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "missing")
+        let shared = try directory("Shared copies")
+        try ACLFixture.allow(shared, inheritable: true)
+        let sharedCopy = try await disk.recover(item, to: shared).url
+        try check(try !ACLFixture.present(item), "Unexpected permissions on the original.")
+        try check(try !ACLFixture.present(sharedCopy), "Restoration inherited a sharing rule from staging.")
+        try check(try ACLFixture.present(shared), "Changed the destination's sharing rules.")
         async let copyA = RecoveryDisk().recover(item, to: output)
         async let copyB = RecoveryDisk().recover(item, to: output)
-        let copies = try await [copyA, copyB]
+        let copies = (try await [copyA, copyB]).map(\.url)
         try check(Set(copies.map(\.lastPathComponent)) == ["Grüße (3).txt", "Grüße (4).txt"], "Name collision.")
         for file in copies + [item] {
             try check(try Data(contentsOf: file) == payload, "Incorrect copy contents.")
@@ -395,8 +453,8 @@ enum RecoveryTests {
                 _ = try await disk.recover(backup, to: location)
             }
         }
-        let restored = try await disk.recover(backup, to: output)
-        let another = try await disk.recover(backup, to: output)
+        let restored = (try await disk.recover(backup, to: output)).url
+        let another = (try await disk.recover(backup, to: output)).url
         try check(another.lastPathComponent == "Session (2)", "An existing folder was replaced.")
         try check(try Data(contentsOf: restored.appendingPathComponent("Nested/Document")) == payload, "Missing nested file.")
         try check(try fm.destinationOfSymbolicLink(atPath: restored.appendingPathComponent("Link").path) == "Nested",
@@ -405,17 +463,18 @@ enum RecoveryTests {
         let long = trash.appendingPathComponent(longName)
         try payload.write(to: long)
         try payload.write(to: output.appendingPathComponent(longName))
-        let numbered = try await disk.recover(long, to: output)
+        let numbered = (try await disk.recover(long, to: output)).url
         try check(numbered.lastPathComponent.hasSuffix(" (2).txt"), "A long file name lost its extension.")
         let longExtension = "a." + String(repeating: "z", count: 252)
         let unusual = trash.appendingPathComponent(longExtension)
         try bytes.write(to: unusual)
         try payload.write(to: output.appendingPathComponent(longExtension))
-        let renamed = try await disk.recover(unusual, to: output)
+        let renamed = (try await disk.recover(unusual, to: output)).url
         try check(renamed.lastPathComponent.utf8.count <= 255 && renamed.lastPathComponent.hasSuffix(" (2)"),
                   "Long extension conflict not resolved.")
         try check(try Data(contentsOf: renamed) == bytes, "Incorrect copy after long extension conflict.")
         try await verifyMetadata(trash.appendingPathComponent("Locked.bin"), output: output, bytes: bytes, disk: disk)
+        try await verifyLockWarning(root)
         try await verifyBatch(directory("Archive"), destination: directory("Recovered archive"), disk: disk)
         try await verifyResume(directory("History"), destination: directory("Recovered history"))
         try await verifyDestinations(directory("Destination checks"))
@@ -429,6 +488,7 @@ enum RecoveryTests {
             try check(!fm.fileExists(atPath: output.appendingPathComponent("Unreadable").path),
                       "A failed copy left an incomplete folder.")
         }
+        let beforeCancel = try Set(fm.contentsOfDirectory(atPath: output.path))
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await disk.recover(item, to: output)
@@ -438,7 +498,7 @@ enum RecoveryTests {
             throw QError("A cancelled operation published a copy.")
         } catch is CancellationError {}
         let remaining = try fm.contentsOfDirectory(atPath: output.path)
-        try check(!remaining.contains { $0.hasPrefix(".quant-restore-") }, "Left staging data in the destination.")
+        try check(beforeCancel == Set(remaining), "A cancelled restore changed the output folder.")
         print("Recovery tests passed.")
     }
 }

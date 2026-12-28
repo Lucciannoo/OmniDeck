@@ -9,13 +9,16 @@ private struct MirrorEncoderTests {
     private enum Scene { case solid, text, cursor, scroll, desktop }
 
     private static func check(_ condition: Bool, _ why: String) throws {
-        if !condition { throw QError(why) }
+        if !condition { throw QError(verbatim: why) }
     }
 
     // A stream without B frames can still queue five frames in WebKit when
     // the SPS omits its reorder limit. Use an independent parser when present.
     private static func checkReorderLimit(_ packet: Data) throws {
-        guard let ffmpeg = Q.executable("ffmpeg") else { return }
+        guard let ffmpeg = Q.executable("ffmpeg") else {
+            print("SKIP check · Independent H.264 header inspection requires FFmpeg.")
+            return
+        }
         func run(_ arguments: [String]) throws -> String {
             let process = Process(), pipe = Pipe()
             process.executableURL = ffmpeg
@@ -28,7 +31,10 @@ private struct MirrorEncoderTests {
             try check(process.terminationStatus == 0, "FFmpeg could not inspect the mirror stream.")
             return String(decoding: output, as: UTF8.self)
         }
-        guard try run(["-bsfs"]).split(whereSeparator: \.isWhitespace).contains("trace_headers") else { return }
+        guard try run(["-bsfs"]).split(whereSeparator: \.isWhitespace).contains("trace_headers") else {
+            print("SKIP check · FFmpeg lacks the trace_headers filter.")
+            return
+        }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".h264")
         try packet.write(to: file, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -160,9 +166,39 @@ private struct MirrorEncoderTests {
         return Double(sum) / Double(samples)
     }
 
+    private static func checkSwitches(_ page: CGImage) throws {
+        let decoder = BridgeVideoDecoder()
+        var index = 0
+        let profiles = BridgeMirrorEncoder.Profile.allCases
+        for profile in profiles + profiles.reversed() {
+            let encoder = BridgeMirrorEncoder(profile: profile)
+            for (w, h) in [(1280,720), (720,1280), (640,360)] {
+                let expected = profile.size(w,h)
+                try check(expected.width <= w && expected.height <= h, "Upscaled mirror.")
+                for frame in 0..<4 {
+                    let source = try render(page, .cursor, index, w, h)
+                    let packet = try encoder.encode(source, forceKey: false)
+                    try check(frame > 0 || packet.key, "Missing key on profile or orientation change.")
+                    let decoded = try decoder.decode(packet.data, keyFrame: packet.key)
+                    let dw = CVPixelBufferGetWidth(decoded), dh = CVPixelBufferGetHeight(decoded)
+                    try check((dw, dh) == expected, "Unexpected profile dimensions.")
+                    try check(CVPixelBufferLockBaseAddress(decoded, .readOnly) == kCVReturnSuccess, "Missing pixels.")
+                    defer { CVPixelBufferUnlockBaseAddress(decoded, .readOnly) }
+                    let plane = CVPixelBufferGetBaseAddressOfPlane(decoded, 0)!.assumingMemoryBound(to: UInt8.self)
+                    let row = CVPixelBufferGetBytesPerRowOfPlane(decoded, 0) * (16 * dh / h)
+                    var marker = 0
+                    for bit in 0...9 where plane[row + (bit * 32 + 16) * dw / w] > 128 { marker |= 1 << bit }
+                    try check(marker == 2 * index + 1, "Stale picture after profile change.")
+                    index += 1
+                }
+            }
+        }
+    }
+
     static func main() throws {
         let encoder = BridgeMirrorEncoder(), decoder = BridgeVideoDecoder()
         let page = try document(), panel = try texture()
+        try checkSwitches(page)
         for (scene, w, h, count) in [(Scene.solid, 960, 540, 30), (.text, 1200, 750, 30),
                                      (.cursor, 1280, 720, 315), (.scroll, 1280, 720, 180),
                                      (.desktop, 1280, 720, 120), (.cursor, 720, 1280, 45), (.text, 640, 360, 12)] {

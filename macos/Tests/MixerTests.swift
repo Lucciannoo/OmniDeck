@@ -1,4 +1,4 @@
-// Build with Sources/Shared.swift and Sources/Mixer.swift.
+// Run with python3 macos/test.py QUANT.app --only MixerTests.
 // These are offline tests using in-memory buffers. No Core Audio session is opened.
 import CoreAudio
 import Foundation
@@ -466,7 +466,9 @@ enum MixerTests {
             let started = await Task { try await engine.start(driver.first) }.result
             if case .success = started { throw QError("Route unexpectedly started after \(fault)") }
             guard driver.restored && driver.acquired.reversed().elementsEqual(driver.released) else {
-                throw QError("Incomplete cleanup after \(fault) · \(driver.acquired) / \(driver.released)")
+                let expected = driver.acquired.reversed().joined(separator: ", ")
+                let actual = driver.released.joined(separator: ", ")
+                throw QError("Incomplete cleanup after \(fault) · expected \(expected) · released \(actual)")
             }
         }
         let driver = try MixerFixture()

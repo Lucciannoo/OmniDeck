@@ -1,4 +1,5 @@
 // Local fixtures only. No LAN listener, screen access, device playback, or posted events.
+import Combine
 import CryptoKit
 import Carbon.HIToolbox
 import IOKit.hidsystem
@@ -14,25 +15,30 @@ import Vision
 struct BridgeFixtures {
     // Load the actual adapted script without a web view. The isolated JS
     // context has no real DOM, network, timers or access to media devices.
-    fileprivate static func mobileContext(_ html: String, mode: String, delayedPair: Bool = false) -> JSContext {
-        let page = html.contains("__MODE__") ? BridgeProtocol.mobilePage(html, mode: mode, typing: true)
-            .replacingOccurrences(of: "__MODE__", with: mode)
+    fileprivate static func mobileContext(_ html: String, mode: BridgeMode, delayedPair: Bool = false) -> JSContext {
+        let page = html.contains("__MODE__") ? try! BridgeProtocol.mobilePage(html, mode: mode, typing: true)
+            .replacingOccurrences(of: "__MODE__", with: mode.rawValue)
             .replacingOccurrences(of: "__API__", with: "/") : html
-        let source = page.components(separatedBy: "<script>")[1].components(separatedBy: "</script>")[0]
+        let start = page.range(of: #"<script(?: nonce="[A-Za-z0-9_-]+")?>"#, options: .regularExpression)!
+        let source = String(page[start.upperBound...]).components(separatedBy: "</script>")[0]
         let context = JSContext()!
         context.exceptionHandler = { _, error in fatalError(error?.toString() ?? "JS fixture failed") }
         let keys = html.components(separatedBy: "data-k=\"").dropFirst().compactMap { $0.split(separator: "\"").first }
         let buttons = String(decoding: try! JSONEncoder().encode(keys.map(String.init)), as: UTF8.self)
+        let cameraSizes = html.components(separatedBy: "data-size=\"").dropFirst()
+            .compactMap { Int($0.prefix(while: { $0.isNumber })) }
         context.evaluateScript("""
-            const nodes={}, timers=new Map(), revoked=[], sent=[], keys={}, sizes={}, calls=[];
+            const nodes={}, timers=new Map(), revoked=[], sent=[], keys={}, sizes={}, calls=[], revisions=[];
             let token=0, issued=0, requested=0, completeFrame, completePair, nextAudio, audioBytes=[];
             const crypto={getRandomValues:a=>a}, location={pathname:'/'}, addEventListener=()=>{};
-            const document={documentElement:{lang:'en'},
+            const attributes={setAttribute(k,v){this[k]=String(v)},removeAttribute(k){delete this[k]}};
+            const document={documentElement:{lang:'en',classList:new Set()},
               querySelectorAll:s=>s==='[data-k]'?Object.values(keys):s==='[data-size]'?Object.values(sizes):[],
-              getElementById:id=>nodes[id]??={src:'',style:{},setPointerCapture(){},
-                hasPointerCapture(){return true},removeAttribute(k){delete this[k]}}};
-            for(const k of \(buttons))keys[k]={dataset:{k}};
-            for(const size of [0,640,960,1280])sizes[size]={dataset:{size},classList:{toggle(){}}};
+              getElementById:id=>nodes[id]??={...attributes,src:'',style:{},setPointerCapture(){},
+                hasPointerCapture(){return true}}};
+            for(const k of \(buttons))keys[k]={...attributes,dataset:{k}};
+            for(const size of \(cameraSizes))sizes[size]={...attributes,dataset:{size:String(size)},classList:{toggle(){}}};
+            if(sizes[1920])nodes.fullHD=Object.assign(sizes[1920],{hidden:true});
             const URL={createObjectURL:()=>'blob:'+ ++issued,revokeObjectURL:s=>{if(s)revoked.push(s)}};
             const setInterval=(fn,ms)=>{timers.set(++token,{fn,ms});return token}, setTimeout=setInterval;
             const clearInterval=id=>timers.delete(id), clearTimeout=clearInterval;
@@ -42,12 +48,13 @@ struct BridgeFixtures {
             }
             const fetch=async (path,options)=>{
               calls.push([path.split('/').pop(),options.headers['X-Sequence']]);
+              if(path.endsWith('/get'))revisions.push(options.headers['X-Revision']);
               if(path.endsWith('/put'))sent.push(options.body);
               if(path.endsWith('/get')&&mode==='speaker'){
                 if(options.headers['X-Wait']!=='1')throw Error('Missing audio long poll');
                 await new Promise(done=>nextAudio=done)
               }
-              return {ok:true,status:200,headers:{get:()=> '1'},
+              return {ok:true,status:200,headers:{get:k=>k==='X-Revision' && mode==='second'?String(Math.min(requested+1, 2)):'1'},
                 text:async()=> \(delayedPair ? "new Promise(resolve=>completePair=resolve)" : "'ok'"),
                 arrayBuffer:async()=>Uint8Array.from(audioBytes).buffer,
                 blob:()=>new Promise(resolve=>{requested++;completeFrame=resolve})}
@@ -57,14 +64,80 @@ struct BridgeFixtures {
         return context
     }
 
+    private static func checkMirrorProfiles() throws {
+        let script = try String(contentsOfFile: "ui/bridge.cjs", encoding: .utf8)
+        let start = script.range(of: "const mirrorPackets=")!
+        let end = script.range(of: "function queueMirror(")!
+        let js = JSContext()!
+        js.exceptionHandler = { _, error in fatalError(error!.toString()) }
+        js.evaluateScript("""
+            const config={mirrorLevels:\(BridgeMirrorEncoder.Profile.allCases.count)}, seen=[];
+            let frame, waiting, time=0;
+            Date.now=()=>time;
+            function send(m){seen.push(m.mirrorLevel)}
+            \(script[start.lowerBound..<end.lowerBound])
+            selectMirror('key');
+            time=1400;selectMirror('1');
+            time=1600;selectMirror('1');
+            mirrorGap=true;selectMirror('key');
+            for(let i=0;i<4;i++){mirrorGap=true;selectMirror('1')}
+            time+=8000;selectMirror('1');
+            time+=8000;mirrorPackets.length=8;selectMirror('1');
+            mirrorPackets.length=0;selectMirror('1');
+            selectMirror(false)
+            """)
+        precondition(js.evaluateScript("seen.join()==='1,0,0,1,2,3,3,2,0' && mirrorGeneration===0").toBool())
+    }
+
+    private static func checkMirrorDecode(_ html: String) {
+        let mirror = mobileContext(html, mode: .mirror)
+        let legacy = mobileContext(html.replacingOccurrences(of: "__MODE__", with: BridgeMode.mirror.rawValue)
+                                    .replacingOccurrences(of: "__API__", with: "/"), mode: .mirror)
+        let heartbeat = "[...timers.values()].some(t=>t.ms===3500)"
+        precondition(!mirror.evaluateScript(heartbeat).toBool() && legacy.evaluateScript(heartbeat).toBool())
+        mirror.evaluateScript("""
+            let fail=false, finish=null, wait=false;
+            class Image {
+              async decode(){
+                if(wait)await new Promise(resolve=>finish=resolve);
+                if(fail)throw Error('fixture')
+              }
+            }
+            completeFrame({})
+            """)
+        precondition(mirror.evaluateScript("nodes.display.src==='blob:1' && requested===2").toBool())
+        mirror.evaluateScript("fail=true;completeFrame({})")
+        precondition(mirror.evaluateScript("nodes.display.src==='blob:1' && revoked.join()==='blob:2' && requested===2").toBool())
+        mirror.evaluateScript("fail=false;fire(100)")
+        precondition(mirror.evaluateScript("requested===3 && revisions.join()===',1,1'").toBool())
+        mirror.evaluateScript("completeFrame({})")
+        precondition(mirror.evaluateScript("nodes.display.src==='blob:3' && revoked.join()==='blob:2,blob:1' && revisions[3]==='2'").toBool())
+        mirror.evaluateScript("wait=true;completeFrame({})")
+        mirror.evaluateScript("document.hidden=true;finish()")
+        precondition(mirror.evaluateScript("nodes.display.src==='blob:3' && revoked.at(-1)==='blob:4' && requested===4").toBool())
+        mirror.evaluateScript("document.hidden=false;fire(300)")
+        mirror.evaluateScript("completeFrame({})")
+        mirror.evaluateScript("nodes.end.onclick();finish()")
+        precondition(mirror.evaluateScript("!nodes.display.src && revoked.join()==='blob:2,blob:1,blob:4,blob:3,blob:5'").toBool())
+
+        let broken = mobileContext(html, mode: .mirror)
+        broken.evaluateScript("class Image { async decode(){throw Error('fixture')} };completeFrame({})")
+        for _ in 1...2 {
+            broken.evaluateScript("fire(100)")
+            broken.evaluateScript("completeFrame({})")
+        }
+        precondition(broken.evaluateScript("!alive && requested===3 && revisions.join()===',,' && revoked.length===3").toBool())
+        precondition(broken.evaluateScript("nodes.status.textContent.includes('display') && timers.size===0").toBool())
+    }
+
     private static func checkDisconnect(_ html: String) throws {
-        let mirror = mobileContext(html, mode: "second")
+        let mirror = mobileContext(html, mode: .mirror)
         mirror.evaluateScript("completeFrame({})")
         precondition(mirror.evaluateScript("nodes.display.src==='blob:1'").toBool())
         precondition(mirror.evaluateScript("requested===2 && issued===1").toBool())
         mirror.evaluateScript("nodes.end.onclick();completeFrame({})")
         precondition(mirror.evaluateScript("issued===1 && !nodes.display.src && revoked.join()==='blob:1'").toBool())
-        let pad = mobileContext(html, mode: "touchpad")
+        let pad = mobileContext(html, mode: .touchpad)
         pad.evaluateScript("nodes.erase.onpointerdown({pointerId:1});fire(430)")
         pad.evaluateScript("nodes.erase.onpointerdown({pointerId:2});fire(430)")
         precondition(pad.evaluateScript("[...timers.values()].some(t=>t.ms===20)").toBool())
@@ -72,10 +145,10 @@ struct BridgeFixtures {
         pad.evaluateScript("nodes.end.onclick()")
         precondition(pad.evaluateScript("timers.size===0").toBool())
 
-        let pairing = mobileContext(html, mode: "wificam", delayedPair: true)
+        let pairing = mobileContext(html, mode: .camera, delayedPair: true)
         pairing.evaluateScript("nodes.end.onclick();completePair('124578')")
         let codeCleared = pairing.evaluateScript("!nodes.code.textContent && !timers.size").toBool()
-        let mic = mobileContext(html, mode: "wifimic")
+        let mic = mobileContext(html, mode: .microphone)
         mic.evaluateScript("""
             let mediaRequests=0, resume;
             class AudioContext { resume(){return new Promise(done=>resume=done)} async close(){} }
@@ -87,7 +160,7 @@ struct BridgeFixtures {
         if !codeCleared || !silent { throw QError("A disconnected page continued an in-flight operation.") }
 
         for completion in ["started()", "failed(new Error('Stopped'))"] {
-            let speaker = mobileContext(html, mode: "speaker")
+            let speaker = mobileContext(html, mode: .speaker)
             speaker.evaluateScript("""
                 let started,failed;
                 class AudioContext {
@@ -100,7 +173,7 @@ struct BridgeFixtures {
                 throw QError("A delayed audio start overrode Stop on the phone speaker.")
             }
         }
-        let denied = mobileContext(html, mode: "speaker")
+        let denied = mobileContext(html, mode: .speaker)
         denied.evaluateScript("""
             class AudioContext {async resume(){throw new Error('Unavailable')} async close(){}}
             nodes.listen.onclick()
@@ -109,20 +182,106 @@ struct BridgeFixtures {
     }
 
     @MainActor static func main() async {
-        do { try await runTests() }
+        do {
+            if CommandLine.arguments.contains("--offline-access") {
+                try recordingPolicy()
+                return
+            }
+            try await runTests()
+        }
         catch {
             print("Bridge fixture failure. \(error.localizedDescription)")
             exit(1)
         }
     }
 
+    @MainActor static func recordingPolicy() throws {
+        let modes = BridgeMode.allCases
+        precondition(Set(modes.map(\.rawValue)) == ["wificam", "wifimic", "speaker", "touchpad", "second"])
+        precondition(Set(modes.filter(\.needsRecordingAccess)) == [.speaker])
+        precondition(BridgeMode(rawValue: "clipboard") == nil)
+        for mode in modes { _ = BridgeLoopback.selection(mode) }
+        var granted = true
+        let session = BridgeSession(pointerAccess: { fatalError("Unexpected pointer access") },
+                                    recordingAccess: { granted })
+        guard session.checkRecordingAccess(), session.recordingReady else { throw QError("Initial recording grant") }
+        granted = false
+        guard !session.checkRecordingAccess(), !session.recordingReady, session.phase == .idle else {
+            throw QError("Idle recording denial")
+        }
+        for mode in modes where mode.needsRecordingAccess {
+            guard !BridgeSession.recordingAccessRequiresStop(true, mode: mode, phase: .connected),
+                  !BridgeSession.recordingAccessRequiresStop(false, mode: mode, phase: .confirming),
+                  BridgeSession.recordingAccessRequiresStop(false, mode: mode, phase: .authorizing),
+                  BridgeSession.recordingAccessRequiresStop(false, mode: mode, phase: .connected) else {
+                throw QError("Recording permission transition")
+            }
+            var phase = BridgeSession.Phase.connected
+            var forwarded = 0
+            for allowed in [true, false, true] {
+                if BridgeSession.recordingAccessRequiresStop(allowed, mode: mode, phase: phase) { phase = .idle }
+                if phase == .connected { forwarded += 1 }
+            }
+            guard phase == .idle, forwarded == 1 else { throw QError("Revoked session resumed") }
+        }
+        guard !BridgeSession.recordingAccessRequiresStop(false, mode: .touchpad, phase: .connected),
+              !BridgeSession.recordingAccessRequiresStop(false, mode: .mirror, phase: .connected) else {
+            throw QError("Unrelated mode stopped")
+        }
+
+        // Exercise native event construction with a fixed cursor and a sink
+        // that only inspects events. No system input is posted.
+        let touch = BridgeTouch()
+        let move = BridgeInput(k: "move", x: 900, y: -900, text: nil)
+        guard touch.allowed(move, typing: false, now: 1, secure: true, flags: []) == nil,
+              touch.allowed(move, typing: false, now: 1, secure: false, flags: .maskCommand) == nil,
+              touch.allowed(move, typing: false, now: 1, secure: false, flags: []) == .move(300, -300) else {
+            throw QError("Touch policy")
+        }
+        var events: [CGEventType] = []
+        BridgeTouch.emit(.move(12, -9), now: 1, cursor: { CGPoint(x: 40, y: 50) }) { events.append($0.type) }
+        BridgeTouch.emit(.click(false), now: 1, cursor: { CGPoint(x: 40, y: 50) }) { events.append($0.type) }
+        guard events == [.mouseMoved, .leftMouseDown, .leftMouseUp] else { throw QError("Captured touch events") }
+    }
+
+    private static func interruptedStartup() throws {
+        let cancelled = BridgeLink { _ in preconditionFailure("An inactive link delivered an event") }
+        cancelled.stop()
+        do {
+            _ = try BridgeProtocol.identity(for: BridgeLAN.loopback, launch: cancelled.launchChild)
+            throw QError("Helper started after Stop")
+        } catch is CancellationError {}
+
+        for stop in [false, true] {
+            let link = BridgeLink { _ in preconditionFailure("Unexpected bridge event") }
+            var helper: Process?
+            let start = ContinuousClock.now
+            do {
+                _ = try BridgeProtocol.identity(for: BridgeLAN.loopback, timeout: stop ? .seconds(6) : .milliseconds(150)) {
+                    $0.executableURL = URL(fileURLWithPath: "/bin/sleep")
+                    $0.arguments = ["8"]
+                    helper = $0
+                    try link.launchChild($0)
+                    if stop { link.stop() }
+                }
+            } catch is QError {}
+            guard let helper, !helper.isRunning, helper.terminationReason == .uncaughtSignal,
+                  helper.terminationStatus == (stop ? SIGTERM : SIGKILL), ContinuousClock.now - start < .seconds(4)
+            else { throw QError("Stopping or timing out the temporary identity did not release its helper") }
+            link.stop()
+        }
+        print("Bridge startup stopped before launch, during generation and on timeout.")
+    }
+
     @MainActor private static func runTests() async throws {
+        try recordingPolicy()
         for ip in ["192.168.1.2", "10.1.2.3", "172.16.0.1", "172.31.255.254"] {
             precondition(BridgeLAN.isPrivate(ip))
         }
         for ip in ["", "127.0.0.1", "169.254.1.2", "172.32.0.1", "172.15.0.1", "0.0.0.0", "10.1.2.3/24", "10.0.0.1\0bad"] {
             precondition(!BridgeLAN.isPrivate(ip))
         }
+        try interruptedStartup()
         let ip = "192.168.1.2"
         let identity = try BridgeProtocol.identity(for: ip)
         precondition(identity.key.contains("PRIVATE KEY") && !identity.cert.contains("PRIVATE KEY"))
@@ -132,14 +291,39 @@ struct BridgeFixtures {
 
         let html = try String(contentsOfFile: "ui/mobile.html", encoding: .utf8)
         try checkDisconnect(html)
-        let restricted = BridgeProtocol.mobilePage(html, mode: "touchpad", typing: false)
-        precondition(restricted.contains("display:none!important }") && restricted.contains("active Mac window"))
-        let mobile = BridgeProtocol.mobilePage(html, mode: "wifimic", typing: false)
-        precondition(mobile.contains("class PCM extends") && !mobile.contains("nth-of-type(n+4)"))
+        try checkMirrorProfiles()
+        checkMirrorDecode(html)
+        let marker = "/*__QUANT_HOST__*/"
+        for key in [marker, "__MODE__", "__LANG__", "__API__"] {
+            for bad in [html + key, html.replacingOccurrences(of: key, with: "")] {
+                precondition((try? BridgeProtocol.mobilePage(bad, mode: .touchpad, typing: true)) == nil)
+            }
+        }
+        let labels = ["Disconnect": "Trennen", "Start": "</script>__API__",
+                      "Previous track": "Vorheriger Titel", "Page Down": "Bild ab"]
+        let page = try BridgeProtocol.mobilePage(html, mode: .touchpad, typing: false, german: labels)
+        precondition(page.components(separatedBy: "</script>").count == 2)
+        precondition(page.components(separatedBy: "__API__").count == 2)
+        let de = mobileContext(page.replacingOccurrences(of: "__MODE__", with: "touchpad"), mode: .touchpad)
+        precondition(de.evaluateScript("nodes.editing.hidden && nodes.end.textContent==='Trennen'").toBool())
+        precondition(de.evaluateScript("nodes.run.textContent==='</script>__API__'").toBool())
+        precondition(de.evaluateScript("keys.prev['aria-label']==='Vorheriger Titel' && keys.forward.textContent==='Bild ab'").toBool())
+        precondition(de.evaluateScript("nodes.type['aria-label']===nodes.type.placeholder").toBool())
+        de.evaluateScript("nodes.type.value='blocked';nodes.typeSend.onclick()")
+        precondition(de.evaluateScript("sent.length===0 && nodes.type.value==='blocked'").toBool())
+        let ordinary = mobileContext(html.replacingOccurrences(of: "__MODE__", with: "touchpad"), mode: .touchpad)
+        precondition(ordinary.evaluateScript("!nodes.editing.hidden && nodes.type.placeholder.includes('PC')").toBool())
+        let mobile = try BridgeProtocol.mobilePage(html, mode: .microphone, typing: false)
+        precondition(mobile.contains("audioWorklet.addModule(api+'pcm.js')") && !mobile.contains(marker))
 
-        func parse(_ json: String, _ mode: String = "wificam") -> BridgeEvent? {
+        func parse(_ json: String, _ mode: BridgeMode = .camera) -> BridgeEvent? {
             BridgeProtocol.event(Data(json.utf8), mode: mode, ip: ip)
         }
+        guard case .mirror(8, .full)? = parse(#"{"mirror":8}"#, .mirror),
+              case .mirrorPaused? = parse(#"{"mirrorPaused":true}"#, .mirror),
+              parse(#"{"mirrorPaused":true}"#, .speaker) == nil,
+              case .mirror(9, .minimum)? = parse(#"{"mirror":9,"mirrorLevel":3}"#, .mirror),
+              parse(#"{"mirror":10,"mirrorLevel":4}"#, .mirror) == nil else { fatalError("Mirror profiles") }
         let ticket = #"{"url":"https://192.168.1.2:4255/sample/","obs":"http://127.0.0.1:3910/example","fingerprint":"AB:CD"}"#
         guard case let .ticket(_, _, _, qr)? = parse(ticket), qr != nil else { fatalError("missing QR") }
         precondition(parse(ticket.replacingOccurrences(of: "127.0.0.1", with: ip)) == nil)
@@ -153,10 +337,10 @@ struct BridgeFixtures {
         let fallback = #"{"jpegReason":"decoder"}"#
         guard case .jpegReason(.decoder)? = parse(fallback) else { fatalError("missing decoder diagnostic") }
         let playback = #"{"speaker":{"state":"playing","peak":37,"bufferMs":79,"seq":12}}"#
-        guard case .speaker(let reading)? = parse(playback, "speaker") else { fatalError("missing browser report") }
-        precondition(parse(playback, "touchpad") == nil && parse(playback, "wificam") == nil)
+        guard case .speaker(let reading)? = parse(playback, .speaker) else { fatalError("missing browser report") }
+        precondition(parse(playback, .touchpad) == nil && parse(playback, .camera) == nil)
         for pair in [("37", "-1"), ("37", "101"), ("79", "1001"), ("playing", "unexpected"), ("12", "0")] {
-            precondition(parse(playback.replacingOccurrences(of: pair.0, with: pair.1), "speaker") == nil)
+            precondition(parse(playback.replacingOccurrences(of: pair.0, with: pair.1), .speaker) == nil)
         }
         var health = BridgeSpeakerHealth()
         let time = ContinuousClock.now
@@ -172,10 +356,10 @@ struct BridgeFixtures {
         precondition(BridgeSpeakerHealth.guidance(.silent, .silent).contains("volume"))
         precondition(BridgeSpeakerHealth.guidance(.waiting, .waiting).contains("Recording"))
         precondition(BridgeSpeakerHealth.guidance(.decodeError, .waiting).contains("format"))
-        precondition(parse(fallback, "speaker") == nil && parse(#"{"jpegReason":"arbitrary"}"#) == nil)
+        precondition(parse(fallback, .speaker) == nil && parse(#"{"jpegReason":"arbitrary"}"#) == nil)
         let pcm = #"{"pcm":"AAABAP9/AIA="}"#
-        guard case let .pcm(bytes)? = parse(pcm, "wifimic") else { fatalError("pcm") }
-        precondition(parse(pcm, "wificam") == nil && parse(#"{"pcm":"AA=="}"#, "wifimic") == nil)
+        guard case let .pcm(bytes)? = parse(pcm, .microphone) else { fatalError("pcm") }
+        precondition(parse(pcm, .camera) == nil && parse(#"{"pcm":"AA=="}"#, .microphone) == nil)
         let mono = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
         let recording = BridgePCM.microphone(bytes, format: mono)!
         precondition(recording.frameLength == 4 && recording.floatChannelData![0][3] == -1)
@@ -199,12 +383,21 @@ struct BridgeFixtures {
                                                    colorSpace: CGColorSpaceCreateDeviceRGB())!
         }
         let jpeg = image(720)
-        precondition(BridgeProtocol.thumbnail(jpeg)?.width == 540)
-        precondition(BridgeProtocol.thumbnail(image(1281)) == nil && BridgeProtocol.thumbnail(Data()) == nil)
+        let wide = BridgeProtocol.cameraJPEG(image(1280), fps: 24)
+        precondition(wide?.image.width == 960 && wide?.width == 1280 && wide?.height == 160)
+        precondition(BridgeProtocol.cameraJPEG(image(1281), fps: 24) == nil &&
+                     BridgeProtocol.cameraJPEG(Data(), fps: 0) == nil)
         precondition(parse(#"{"jpeg":"AA==","fps":25}"#) == nil)
-        guard case .image(_, 25)? = parse("{\"jpeg\":\"\(jpeg.base64EncodedString())\",\"fps\":25}") else {
+        guard case .camera(let frame)? = parse("{\"jpeg\":\"\(jpeg.base64EncodedString())\",\"fps\":25}"),
+              frame.fps == 25, frame.width == 720, frame.codec == .jpeg else {
             fatalError("camera decode")
         }
+        var traffic = BridgeCameraTraffic()
+        precondition(traffic.record(100_000, at: 5) == nil)
+        precondition(traffic.record(125_000, at: 5.5) == nil)
+        precondition(traffic.record(125_000, at: 6) == 2)
+        precondition(traffic.record(30_000, at: 6.1) == 2)
+        precondition(traffic.record(30_000, at: 8) == nil)
 
         func action(_ key: String, _ text: String? = nil, typing: Bool = false) -> BridgeAction? {
             BridgeAction(BridgeInput(k: key, x: -900, y: 880, text: text), typing: typing)
@@ -259,6 +452,18 @@ struct BridgeFixtures {
             received.append("frame")
         }) { line in received.append(String(decoding: line, as: UTF8.self)) }
         precondition(received == ["ok", "frame", "clear"])
+        // A pipe can stay open for hours. Both clean packet boundaries
+        // and a partial header must allow spent storage to be released.
+        for tail in [Data(), Data([1, 0, 0, 17])] {
+            var pending = tail
+            let block = Data(repeating: 88, count: 15_432)
+            for _ in 0..<500 {
+                pending.append(block)
+                pending.append(tail)
+                BridgeProtocol.discard(tail.count + block.count, from: &pending)
+                precondition(pending == tail && pending.startIndex < 65_536)
+            }
+        }
         var counter = BridgeFrameRate()
         for i in 0...45 { counter.record(at: 140 + Double(i) / 30) }
         precondition(counter.value(at: 141.5) == 30 && counter.value(at: 143) == nil)
@@ -267,12 +472,46 @@ struct BridgeFixtures {
         for i in 1...5 { counter.record(at: 144 + Double(i) / 4) }
         precondition(counter.value(at: 145.25) == 4)
         var sample = BridgeMotionSample(start: 10)
-        for i in 1...300 { sample.record(at: 10 + Double(i) / 30) }
+        for i in 1...300 {
+            sample.record(at: 10 + Double(i) / 30, shortEdge: i <= 30 ? 1080 : 720, codec: .h264)
+        }
         precondition(sample.rate == 30 && sample.longestPause == 33)
+        precondition(sample.seconds == Array(repeating: 30, count: 10))
+        precondition(sample.format == "H.264 · most common 720p · 720p–1080p")
         var stalled = BridgeMotionSample(start: 10)
-        for i in 1...38 { stalled.record(at: 10 + Double(i) / 4) }
-        stalled.record(at: 22)
+        precondition(stalled.longestPause == 10_000 && stalled.format == "No frames displayed")
+        for i in 1...38 {
+            stalled.record(at: 10 + Double(i) / 4, shortEdge: 270, codec: i < 10 ? .h264 : .jpeg)
+        }
+        stalled.record(at: 22, shortEdge: 1080, codec: .h264)
         precondition(stalled.rate == 3.8 && stalled.longestPause == 500)
+        precondition(stalled.seconds.last == 2 && stalled.format == "H.264 + JPEG · 270p")
+        let feed = BridgeCameraFeed()
+        feed.motion.begin()
+        let began = feed.motion.started!
+        let low = BridgeCameraFrame(image: frame.image, width: 720, height: 1280, codec: .h264, fps: 30)
+        let high = BridgeCameraFrame(image: frame.image, width: 1920, height: 1080, codec: .h264, fps: 30)
+        var wakeups = 0
+        let observation = feed.activityChanged.sink { wakeups += 1 }
+        defer { observation.cancel() }
+        precondition(feed.nextRefresh(at: began) == nil && !feed.stalled(at: began))
+        for index in 0...150 { feed.ingest(low, at: began + Double(index) / 30) }
+        precondition(wakeups == 1 && feed.nextRefresh(at: began + 5) == 0.5)
+        precondition(feed.nextRefresh(at: began + 6.25) == 0.25)
+        precondition(feed.stalled(at: began + 6.5) && feed.nextRefresh(at: began + 100) == nil)
+        feed.ingest(high, at: began + 101)
+        precondition(wakeups == 2 && feed.nextRefresh(at: began + 101) == 0.5)
+        for i in 1...8 {
+            feed.motion.display(at: began + Double(i), frame: i % 2 == 0 ? high : low)
+        }
+        feed.motion.finish()
+        guard let result = feed.motion.result else { fatalError("Missing motion result") }
+        precondition(feed.motion.started == nil && result.longestPause == 2000)
+        precondition(result.format == "H.264 · most common 720p · 720p–1080p")
+        precondition(result.summary.hasSuffix("1, 1, 1, 1, 1, 1, 1, 1, 0, 0"))
+        feed.clear()
+        precondition(wakeups == 3 && feed.nextRefresh(at: began + 102) == nil)
+        precondition(feed.motion.result == nil)
         try await BridgeLoopback.run()
         print("Bridge fixtures passed")
     }
@@ -341,7 +580,7 @@ private final class LocalPhone {
             throw QError("Missing local browser address.")
         }
         var request = URLRequest(url: action.isEmpty ? url : url.appendingPathComponent(action))
-        if !action.isEmpty && !browser {
+        if !action.isEmpty && !browser && action != "pcm.js" {
             request.httpMethod = "POST"
             request.httpBody = data
             request.setValue(origin, forHTTPHeaderField: "Origin")
@@ -355,9 +594,17 @@ private final class LocalPhone {
         return (body, reply)
     }
 
-    func pairing(_ mode: String) async throws -> String {
-        page = String(decoding: try await request("").0, as: UTF8.self)
-        guard page.contains("mode='\(mode)'"), page.contains("api='\(base.path())'"), page.contains("lang=\"en\""),
+    func pairing(_ mode: BridgeMode) async throws -> String {
+        let (body, response) = try await request("")
+        page = String(decoding: body, as: UTF8.self)
+        let policy = response.value(forHTTPHeaderField: "Content-Security-Policy") ?? ""
+        guard let nonce = page.components(separatedBy: "<script nonce=\"").dropFirst().first?.split(separator: "\"").first,
+              nonce.count >= 22, policy.contains("script-src 'nonce-\(nonce)'"),
+              !policy.contains("script-src 'unsafe-inline'"), !policy.contains("worker-src blob:") else {
+            throw QError("The mobile page did not restrict script execution")
+        }
+        try await request("pcm.js", status: 403)
+        guard page.contains("mode='\(mode.rawValue)'"), page.contains("api='\(base.path())'"), page.contains("lang=\"en\""),
               !page.contains("PRIVATE KEY") else { throw QError("Unexpected phone page.") }
         try await request("get", status: 403)
         try await request("pair", status: 403, headers: ["Origin": "https://127.0.0.1:1"])
@@ -392,16 +639,15 @@ private final class LocalPhone {
 
 @MainActor
 private enum BridgeLoopback {
-    static func selection(_ mode: String, typing: Bool = true) -> BridgeSelection {
-        let panel = BridgePanel(id: mode)
-        let result = panel.selection(ip: BridgeLAN.loopback, display: 17, route: 29, typing: typing)
+    static func selection(_ mode: BridgeMode, typing: Bool = true) -> BridgeSelection {
+        let result = BridgeSelection(mode: mode, ip: BridgeLAN.loopback, source: .display, route: 29, typing: typing)
         precondition(result.mode == mode && result.canStart)
-        precondition(result.display == (mode == "second" ? 17 : 0))
-        precondition(result.route == (mode == "wifimic" ? 29 : 0))
-        precondition(result.typing == (mode == "touchpad" && typing))
-        precondition(!panel.selection(ip: "", display: 17, route: 29, typing: false).canStart)
-        if mode == "second" {
-            precondition(!panel.selection(ip: BridgeLAN.loopback, display: 0, route: 0, typing: false).canStart)
+        precondition(result.source == (mode == .mirror ? .display : nil))
+        precondition(result.route == (mode == .microphone ? 29 : 0))
+        precondition(result.typing == (mode == .touchpad && typing))
+        precondition(!BridgeSelection(mode: mode, ip: "", source: .display, route: 29, typing: false).canStart)
+        if mode == .mirror {
+            precondition(!BridgeSelection(mode: mode, ip: BridgeLAN.loopback, source: nil, route: 0, typing: false).canStart)
         }
         return result
     }
@@ -433,13 +679,13 @@ private enum BridgeLoopback {
     static func camera() async throws {
         let controller = BridgeSession()
         defer { controller.stop() }
-        controller.start(selection("wificam"))
+        controller.start(selection(.camera))
         try await wait("camera QR") { controller.phase != .preparing }
-        guard controller.phase == .scanning, controller.qr != nil else { throw QError(controller.message) }
+        guard controller.phase == .scanning, controller.qr != nil else { throw QError(verbatim: controller.message) }
         let phone = try LocalPhone(address: controller.address, obs: controller.obs, fingerprint: controller.fingerprint)
         controller.approve()
         precondition(controller.phase == .scanning)
-        let code = try await phone.pairing("wificam")
+        let code = try await phone.pairing(.camera)
         try await wait("camera pairing") { controller.phase == .confirming }
         precondition(controller.code == code && controller.qr == nil && controller.address.isEmpty)
         try await phone.request("frame", status: 204, browser: true)
@@ -448,7 +694,7 @@ private enum BridgeLoopback {
         precondition(controller.code.isEmpty && !controller.obs.isEmpty)
         // Simulate camera callbacks, including a JPEG completed after Stop.
         // The script chooses the facing mode, scales and throttles the frames.
-        let js = BridgeFixtures.mobileContext(phone.page, mode: "wificam")
+        let js = BridgeFixtures.mobileContext(phone.page, mode: .camera)
         js.evaluateScript("""
             let stopped=0,options,nextFrame,encode,draws=0;
             const navigator={mediaDevices:{getUserMedia:async opts=>{
@@ -462,6 +708,11 @@ private enum BridgeLoopback {
             nodes.flip.onclick();sizes[640].onclick();nodes.run.onclick()
             """)
         precondition(js.evaluateScript("options.video.facingMode==='user' && canvas.width===640 && canvas.height===360").toBool())
+        precondition(js.evaluateScript("""
+            document.documentElement.classList.has('camera-page') && nodes.quality.role==='group' &&
+            sizes[640]['aria-pressed']==='true' && sizes[0]['aria-pressed']==='false' &&
+            nodes.fullHD.hidden // This context uses the JPEG fallback.
+            """).toBool())
         js.evaluateScript("encode({size:4500});nextFrame(15);nextFrame(34);nodes.run.onclick();encode({size:4600});nextFrame(80)")
         precondition(js.evaluateScript("draws===2 && stopped===1 && sent.length===1 && calls.slice(-2).join()==='put,1,clear,2'").toBool())
         js.evaluateScript("nodes.end.onclick()")
@@ -471,13 +722,14 @@ private enum BridgeLoopback {
         try await phone.request("put", data: Data([1,2,3,4]), status: 400)
         try await phone.request("put", data: jpeg, headers: ["X-Sequence": "2", "X-Camera-Fallback": "profile"])
         try await wait("camera preview") { controller.preview != nil }
-        precondition(controller.preview?.width == 540 && controller.camera.jpegReason == .profile)
+        precondition(controller.preview?.width == 960 && controller.camera.jpegReason == .profile)
+        precondition(controller.camera.stream?.resolution == "540p" && controller.camera.stream?.dimensions == "960 × 540")
         checkBars(controller.preview!)
         let frame = try await phone.request("frame", browser: true)
         precondition(frame.0 == jpeg && frame.1.mimeType == "image/jpeg")
         try await phone.request("clear", headers: ["X-Sequence": "3"])
         try await wait("preview clearing") { controller.preview == nil }
-        precondition(controller.camera.jpegReason == nil)
+        precondition(controller.camera.jpegReason == nil && controller.camera.stream == nil)
         try await phone.request("put", data: jpeg, headers: ["X-Sequence": "2"])
         try await phone.request("frame", status: 204, browser: true)
         try await phone.request("bye")
@@ -488,16 +740,18 @@ private enum BridgeLoopback {
     }
 
     static func pairWithoutAccess(_ controller: BridgeSession, typing: Bool = false) async throws -> LocalPhone {
-        controller.start(selection("touchpad", typing: typing))
+        controller.start(selection(.touchpad, typing: typing))
         try await wait("touchpad QR") { controller.phase != .preparing }
-        guard controller.phase == .scanning, controller.qr != nil else { throw QError(controller.message) }
+        guard controller.phase == .scanning, controller.qr != nil else { throw QError(verbatim: controller.message) }
         let phone = try LocalPhone(address: controller.address, obs: controller.obs, fingerprint: controller.fingerprint)
         precondition(!controller.checkPointerAccess() && !controller.pointerReady)
         precondition(controller.phase == .scanning && controller.qr != nil)
-        let code = try await phone.pairing("touchpad")
+        let code = try await phone.pairing(.touchpad)
         try await wait("touchpad confirmation") { controller.phase == .confirming }
         precondition(controller.code == code && controller.peer == BridgeLAN.loopback)
-        precondition(!phone.page.contains("nth-of-type(n+4)") == typing)
+        let js = BridgeFixtures.mobileContext(phone.page, mode: .touchpad)
+        precondition(js.evaluateScript("!nodes.editing.hidden").toBool() == typing)
+        precondition(js.evaluateScript("nodes.type.placeholder.includes('Mac')").toBool())
         return phone
     }
 
@@ -526,7 +780,7 @@ private enum BridgeLoopback {
 
         // Denied access must leave the same request pending on both sides.
         // Verify a real ticket is decodable, not merely a non-nil image.
-        controller.start(selection("touchpad", typing: false))
+        controller.start(selection(.touchpad, typing: false))
         try await wait("touchpad QR decoding") { controller.phase != .preparing }
         guard let qr = controller.qr, controller.phase == .scanning, !controller.pointerReady else {
             throw QError("No readable QR ticket before permission.")
@@ -593,16 +847,43 @@ private enum BridgeLoopback {
     }
 
     static func recordingPermissions() async throws {
-        for mode in ["speaker", "second"] {
+        for mode in [BridgeMode.speaker, .mirror] {
             var allowed = false
             let controller = BridgeSession(recordingAccess: { allowed })
             defer { controller.stop() }
             controller.start(selection(mode))
             try await wait("recording QR") { controller.phase != .preparing }
-            guard controller.phase == .scanning else { throw QError(controller.message) }
+            guard controller.phase == .scanning else { throw QError(verbatim: controller.message) }
             let phone = try LocalPhone(address: controller.address, obs: controller.obs, fingerprint: controller.fingerprint)
             let code = try await phone.pairing(mode)
             try await wait("pending capture") { controller.phase == .confirming }
+            if mode == .mirror {
+                // A blanket grant cannot choose the content for this phone.
+                allowed = true
+                var answer: QSourcePicker.Reply?
+                let show: BridgeSession.Choose = { source, reply in
+                    precondition(source == .display)
+                    answer = reply
+                    return nil
+                }
+                controller.approve(choose: show)
+                precondition(controller.phase == .choosing && !controller.sharing)
+                let waiting = try await phone.request("pair").0
+                precondition(waiting == Data(code.utf8))
+                answer?(.success(nil))
+                precondition(controller.phase == .confirming && controller.code == code)
+                controller.approve(choose: show)
+                answer?(.failure(QError("Picker failed")))
+                precondition(controller.phase == .confirming && !controller.sharing)
+                let pending = try await phone.request("pair").0
+                precondition(pending == Data(code.utf8))
+                controller.approve(choose: show)
+                controller.stop()
+                answer?(.failure(QError("Stale reply")))
+                precondition(controller.phase == .idle && controller.message.isEmpty)
+                try await phone.assertClosed()
+                continue
+            }
             controller.approve()
             precondition(!controller.recordingReady && controller.phase == .confirming && controller.code == code)
             let pending = try await phone.request("pair").0
@@ -618,7 +899,7 @@ private enum BridgeLoopback {
             precondition(!controller.sharing && !controller.recordingReady)
             try await phone.assertClosed()
         }
-        print("Speaker and mirror keep the pending phone locked through permission changes")
+        print("Speaker revocation and cancelled, failed and delayed mirror choices keep the phone locked")
     }
 
     static func declineAndReconnect() async throws {
@@ -648,15 +929,15 @@ private enum BridgeLoopback {
         @MainActor func next() async throws -> BridgeEvent {
             try await BridgeLoopback.wait("bridge event") { !self.events.isEmpty }
             let event = events.removeFirst()
-            if case .failure(let message) = event { throw QError(message) }
+            if case .failure(let message) = event { throw QError(verbatim: message) }
             return event
         }
 
-        @MainActor func open(_ mode: String) async throws -> LocalPhone {
+        @MainActor func open(_ mode: BridgeMode) async throws -> LocalPhone {
             let options = BridgeLoopback.selection(mode)
             link.start(mode: options.mode, ip: options.ip, typing: options.typing)
             guard case .ticket(let url, let obs, let fingerprint, let qr) = try await next(),
-                  qr != nil, obs.isEmpty else { throw QError("Missing or unexpected \(mode) ticket.") }
+                  qr != nil, obs.isEmpty else { throw QError("Missing or unexpected \(mode.rawValue) ticket.") }
             let phone = try LocalPhone(address: url, obs: obs, fingerprint: fingerprint)
             let code = try await phone.pairing(mode)
             guard case .pair(let received, let ip) = try await next(), ip == BridgeLAN.loopback, received == code else {
@@ -674,13 +955,39 @@ private enum BridgeLoopback {
     }
 
     static func mic(_ phone: LocalPhone, _ observer: Observer) async throws {
+        let (source, response) = try await phone.request("pcm.js")
+        let script = String(decoding: source, as: UTF8.self)
+        precondition(response.mimeType == "text/javascript" && script.contains("registerProcessor('pcm'"))
+        precondition(phone.page.contains("audioWorklet.addModule(api+'pcm.js')"))
+        let context = JSContext()!
+        context.evaluateScript("""
+            const sampleRate=48000;
+            let worklet, sent=[];
+            class AudioWorkletProcessor {
+                constructor(){this.port={postMessage:samples=>sent.push(Array.from(samples))}}
+            }
+            function registerProcessor(name, Processor){if(name==='pcm')worklet=new Processor()}
+            """)
+        context.evaluateScript(script)
+        context.evaluateScript("""
+            worklet.process([[]]);
+            for(let i=0;i<15;i++)worklet.process([[new Float32Array(128).fill(i)]])
+            """)
+        precondition(context.exception == nil)
+        precondition(context.evaluateScript("sent.length===2 && sent[0].length===960 && sent[0][959]===7 && sent[1][0]===7 && sent[1][959]===14").toBool())
         // Exercise the page's real fallback processor and resampling logic.
-        let js = BridgeFixtures.mobileContext(phone.page, mode: "wifimic")
+        let js = BridgeFixtures.mobileContext(phone.page, mode: .microphone)
         js.evaluateScript("""
-            let closed=0,stopped=0,settings;
+            let closed=0,stopped=0,settings,rateRequests=0;
             class Blob {constructor(parts){this.parts=parts}}
             class AudioContext {
-              constructor(){this.sampleRate=44100}
+              constructor(opts){
+                if(opts?.sampleRate===48000){
+                  rateRequests++;
+                  throw Object.assign(Error(),{name:'NotSupportedError'})
+                }
+                this.sampleRate=44100
+              }
               async resume(){} async close(){closed++}
               createMediaStreamSource(){return {connect(){}}}
               createScriptProcessor(){return {connect(){},disconnect(){}}}
@@ -690,14 +997,48 @@ private enum BridgeLoopback {
             }}};
             nodes.run.onclick()
             """)
-        precondition(js.evaluateScript("settings.audio.channelCount===1 && !settings.video && live").toBool())
+        guard js.evaluateScript("settings?.audio.channelCount===1 && !settings.video && live && rateRequests===1").toBool() else {
+            throw QError("Phone microphone could not use the default device rate.")
+        }
+        // Splitting the same stream into render callbacks must not change its clock or samples.
+        let boundaries = js.evaluateScript("""
+            [8000,16000,22050,44100,48000,96000].every(rate=>{
+              const signal=Float32Array.from({length:32768},(_,i)=>Math.sin(i*.07));
+              const reference=microphonePCM(rate)(signal);
+              const convert=microphonePCM(rate);
+              let n=0;
+              for(let i=0;i<signal.length;i+=1024){
+                if(convert([]).length)return false;
+                const block=convert(signal.subarray(i,i+1024));
+                if(block.some(sample=>sample!==reference[n++]))return false
+              }
+              return n===reference.length && n===1+Math.floor((signal.length-1)*48000/rate)
+                  && (rate!==48000 || reference.every((x,i)=>x===Math.trunc(signal[i]*32767)))
+            })
+            """).toBool()
+        let batching = js.evaluateScript("""
+            const backlog=[12288,12288,6144,6144,32770].map((n,i)=>new Uint8Array(n).fill(i+1).buffer);
+            const original=backlog.slice();
+            const lengths=[],received=[];
+            while(backlog.length){
+              const batch=microphoneBatch(backlog);
+              if(!batch.length)break;
+              lengths.push(batch.reduce((n,b)=>n+b.byteLength,0));
+              for(const b of batch)received.push(...new Uint8Array(b))
+            }
+            !backlog.length && lengths.every(n=>n>0 && n<=16384 && n%2===0)
+              && received.join()===original.map(b=>new Uint8Array(b).join()).join()
+            """).toBool()
+        guard boundaries && batching else { throw QError("Phone microphone timing or packet limit failed.") }
         js.evaluateScript("""
-            const inputData=Float32Array.from({length:882},(_,i)=>i<220?1.5:i<441?-1.5:i<661?.25:-.5);
+            const inputData=Float32Array.from({length:883},(_,i)=>i<220?1.5:i<441?-1.5:i<661?.25:-.5);
             processor.onaudioprocess({inputBuffer:{getChannelData:()=>inputData}})
             """)
         let bytes = js.evaluateScript("Array.from(new Uint8Array(sent[0].parts[0]))").toArray() as! [NSNumber]
-        let payload = Data(bytes.map(\.uint8Value))
-        precondition(payload.count == 1920)
+        // The extra input is exactly on the next 20 ms boundary. Keep the
+        // first packet for the fixed-duration host check.
+        guard bytes.count == 1922 else { throw QError("Unexpected microphone sample count.") }
+        let payload = Data(bytes.prefix(1920).map(\.uint8Value))
         js.evaluateScript("nodes.run.onclick();nodes.end.onclick()")
         precondition(js.evaluateScript("closed===1 && stopped===1 && !live && !timers.size").toBool())
         try await phone.request("put", data: Data([1, 2, 3]), status: 400)
@@ -708,9 +1049,11 @@ private enum BridgeLoopback {
             throw QError("Phone microphone packet did not round-trip.")
         }
         precondition(Double(output.frameLength) / output.format.sampleRate == 0.02)
+        func input(_ i: Int) -> Double { i < 220 ? 1.5 : i < 441 ? -1.5 : i < 661 ? 0.25 : -0.5 }
         for i in 0..<960 {
-            let frame = Int(Double(i) * (44_100.0 / 48_000))
-            let wanted = frame < 220 ? 32767 : frame < 441 ? -32767 : frame < 661 ? 8191 : -16383
+            let (j, r) = (i * 44_100).quotientAndRemainder(dividingBy: 48_000)
+            let sample = input(j) + (input(j + 1) - input(j)) * Double(r) / 48_000
+            let wanted = Int(max(-1, min(1, sample)) * 32767)
             precondition(values[i] == Float(wanted) / 32768)
         }
         let played = DispatchSemaphore(value: 0)
@@ -723,14 +1066,14 @@ private enum BridgeLoopback {
             precondition(played.wait(timeout: .now() + 2) == .success)
         }
         precondition(observer.events.isEmpty && observer.link.receivedAt != .distantPast)
-        print("wifimic: 12 PCM blocks delivered off-main. 882 synthetic samples at 44.1 kHz to 960 mono samples at 48 kHz, clipping, HTTPS, bad packet and track cleanup passed")
+        print("wifimic: 12 PCM blocks delivered off-main. 20 ms at 44.1 kHz with lookahead to 960 mono samples at 48 kHz, clipping, HTTPS, bad packet and track cleanup passed")
     }
 
     static func touchpad(_ phone: LocalPhone, _ observer: Observer) async throws {
         try await phone.request("speaker", data: Data("{}".utf8), status: 404)
         // Run each tick in its own JS turn so the previous POST can finish.
         // Fractional deltas must survive rounding without sending zero moves.
-        let fine = BridgeFixtures.mobileContext(phone.page, mode: "touchpad")
+        let fine = BridgeFixtures.mobileContext(phone.page, mode: .touchpad)
         fine.evaluateScript("""
             const point=(x,y,n=1)=>({pointerId:n,clientX:x,clientY:y});
             const tick=[...timers.values()].find(t=>t.ms===20).fn;
@@ -774,7 +1117,7 @@ private enum BridgeLoopback {
             """)
         precondition(fine.evaluateScript("sent.length===3").toBool())
 
-        let fallback = BridgeFixtures.mobileContext(phone.page, mode: "touchpad")
+        let fallback = BridgeFixtures.mobileContext(phone.page, mode: .touchpad)
         fallback.evaluateScript("""
             const finger=(x,y)=>({pointerId:1,clientX:x,clientY:y});
             pad.setPointerCapture=()=>{throw Error('capture not available')};
@@ -789,7 +1132,7 @@ private enum BridgeLoopback {
             """).toBool())
         fallback.evaluateScript("nodes.end.onclick()")
 
-        let js = BridgeFixtures.mobileContext(phone.page, mode: "touchpad")
+        let js = BridgeFixtures.mobileContext(phone.page, mode: .touchpad)
         js.evaluateScript("""
             pad.onpointerdown({pointerId:1,clientX:3,clientY:500});
             pad.onpointermove({pointerId:1,clientX:500,clientY:10});
@@ -850,8 +1193,33 @@ private enum BridgeLoopback {
         return sample
     }
 
+    /// Route selector changes while waiting for a key, just as BridgeSession does.
+    static func applyPendingMirror(_ observer: Observer, to capture: BridgeCapture,
+                                   after generation: UInt32) async throws -> UInt32 {
+        var current = generation
+        while !observer.events.isEmpty {
+            guard case .mirror(let replacement, let profile) = try await observer.next(),
+                  replacement > current else { throw QError("Unexpected mirror event.") }
+            current = replacement
+            capture.setMirrorVideo(replacement, profile: profile)
+        }
+        return current
+    }
+
     static func display(_ phone: LocalPhone, _ observer: Observer) async throws {
         let capture = BridgeCapture(sound: false, link: observer.link) { fatalError($0) }
+        do {
+            _ = try await capture.makeStream(source: nil)
+            throw QError("Mirroring started without a chosen source.")
+        } catch let error as QError {
+            precondition(error.localizedDescription == QError("The chosen source changed. Choose it again.").localizedDescription)
+        }
+        let window = try capture.configuration(size: CGSize(width: 450, height: 320), density: 2)
+        precondition(window.width == 900 && window.height == 640 && window.scalesToFit && window.preservesAspectRatio)
+        precondition(!window.capturesAudio && !window.captureMicrophone && window.ignoreShadowsSingleWindow)
+        for size in [CGSize.zero, CGSize(width: 500, height: 0.1)] {
+            precondition((try? capture.configuration(size: size, density: 2)) == nil)
+        }
         let config = capture.configuration(width: 3840, height: 2160)
         precondition(config.width == 1280 && config.height == 720 && config.minimumFrameInterval == CMTime(value: 1, timescale: 30))
         precondition(!config.capturesAudio && !config.captureMicrophone && config.showsCursor)
@@ -882,15 +1250,23 @@ private enum BridgeLoopback {
         try await phone.request("get", status: 415, headers: ["X-Video": "bad"])
         let decoder = BridgeVideoDecoder()
         var lastGeneration: UInt32 = 0
-        for _ in 0..<2 {
-            try await phone.request("get", status: 204, headers: ["X-Video": "key"])
-            guard case .mirror(let generation) = try await observer.next(), generation > lastGeneration else {
+        for request in ["key", "key", "1"] {
+            if request == "1" {
+                // A frozen tab can miss visibilitychange and resume with its
+                // old decoder. Even a normal read must get an independent frame.
+                guard case .mirrorPaused = try await observer.next() else { throw QError("Expected idle pause.") }
+                capture.setMirrorVideo(nil)
+            }
+            try await phone.request("get", status: 204, headers: ["X-Video": request])
+            guard case .mirror(let generation, let profile) = try await observer.next(), generation > lastGeneration,
+                  lastGeneration != 0 || profile == .medium else {
                 throw QError("Missing new mirror generation.")
             }
             lastGeneration = generation
-            capture.setMirrorVideo(generation)
+            capture.setMirrorVideo(generation, profile: profile)
             var key = Data()
             for _ in 0..<20 {
+                lastGeneration = try await applyPendingMirror(observer, to: capture, after: lastGeneration)
                 let (packet, response) = try await phone.request("get", status: 0, headers: ["X-Video": "1", "X-Wait": "1"])
                 if response.statusCode == 204 { continue }
                 guard response.statusCode == 200, response.mimeType == "application/octet-stream",
@@ -900,12 +1276,15 @@ private enum BridgeLoopback {
                 key = Data(packet.dropFirst(5))
                 break
             }
-            let pixelBuffer = try decoder.decode(key, keyFrame: true)
+            guard !key.isEmpty else { throw QError("Timed out waiting for a synthetic mirror keyframe.") }
+            let pixelBuffer: CVPixelBuffer
+            do { pixelBuffer = try decoder.decode(key, keyFrame: true) }
+            catch { throw QError("Synthetic mirror keyframe could not be decoded: \(String(describing: error)).") }
             let source = CIImage(cvPixelBuffer: pixelBuffer)
             checkBars(CIContext().createCGImage(source, from: source.extent)!)
         }
         try await phone.request("get", status: 204)
-        guard case .mirror(0) = try await observer.next() else { throw QError("Missing JPEG fallback.") }
+        guard case .mirror(0, .full) = try await observer.next() else { throw QError("Missing JPEG fallback.") }
         capture.setMirrorVideo(0)
         let (fallback, _) = try await phone.nextData()
         precondition(fallback.starts(with: [0xff, 0xd8]))
@@ -963,7 +1342,7 @@ private enum BridgeLoopback {
         try capture.consume(soundSample(offset: 0, count: 2048, rate: 44_100), of: .audio)
         let (converted, _) = try await phone.nextData()
         precondition(converted.count == 7680 && capture.speakerStatus == .signal)
-        precondition(!phone.page.contains("__SPEAKER_STATUS__"))
+        precondition(phone.page.contains("const quantMac="))
         let status = #"{"state":"playing","peak":31,"bufferMs":120,"seq":12}"#
         for bad in ["invalid", "{}", status.replacingOccurrences(of: "playing", with: "x"),
                     status.replacingOccurrences(of: "31", with: "103"), status.replacingOccurrences(of: "120", with: "-1")] {
@@ -987,7 +1366,7 @@ private enum BridgeLoopback {
         precondition(values.max() == 4096 && tone.first?.prefix(4) == Data(count: 4) && tone.last?.suffix(4) == Data(count: 4))
 
         // Decode the transferred PCM using the page's actual Play handler.
-        let js = BridgeFixtures.mobileContext(phone.page, mode: "speaker")
+        let js = BridgeFixtures.mobileContext(phone.page, mode: .speaker)
         js.evaluateScript("""
             const played=[];
             class AudioContext {
@@ -1021,22 +1400,22 @@ private enum BridgeLoopback {
 
     static func run() async throws {
         guard Q.executable("node") != nil else {
-            print("Node.js is optional in minimal builds. Loopback checks skipped.")
+            print("SKIP check · Phone loopback requires Node.js.")
             return
         }
         try await camera()
         try await touchpadPermissions()
         try await recordingPermissions()
         try await declineAndReconnect()
-        for mode in ["wifimic", "touchpad", "second", "speaker"] {
+        for mode in [BridgeMode.microphone, .touchpad, .mirror, .speaker] {
             let observer = Observer()
             defer { observer.link.stop() }
             let phone = try await observer.open(mode)
             switch mode {
-            case "wifimic": try await mic(phone, observer)
-            case "touchpad": try await touchpad(phone, observer)
-            case "second": try await display(phone, observer)
-            case "speaker": try await speaker(phone, observer)
+            case .microphone: try await mic(phone, observer)
+            case .touchpad: try await touchpad(phone, observer)
+            case .mirror: try await display(phone, observer)
+            case .speaker: try await speaker(phone, observer)
             default: throw QError("No checks for this mode.")
             }
             try await phone.request("bye")

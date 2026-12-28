@@ -1,11 +1,45 @@
 import SwiftUI
 import AppKit
+import Accessibility
+
+/// One palette for small labels and native controls on both window surfaces.
+/// Keep the system accent's hue. The light tint on a dark window also lets
+/// AppKit use black text for the filled action.
+enum MacInk: ShapeStyle {
+    case hint, accent, warning, problem, success, plain(Color)
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        let color: Color
+        switch self {
+        case .hint: return .primary.opacity(environment.colorSchemeContrast == .increased ? 0.88 : 0.74)
+        case .plain(let value): return value
+        case .accent: color = Color(nsColor: .controlAccentColor)
+        case .warning: color = .orange
+        case .problem: color = .red
+        case .success: color = .green
+        }
+        let dark = environment.colorScheme == .dark
+        let stronger = environment.colorSchemeContrast == .increased
+        let target: Float = dark ? (stronger ? 0.69 : 0.56) : (stronger ? 0.065 : 0.11)
+        var c = color.resolve(in: environment)
+        let luminance = 0.2126 * c.linearRed + 0.7152 * c.linearGreen + 0.0722 * c.linearBlue
+        if dark ? luminance >= target : luminance <= target { return Color(c) }
+        // Mix in linear sRGB so the label remains legible for other accent colors.
+        let bound: Float = dark ? 1 : 0
+        let mix = (target - luminance) / (bound - luminance)
+        c.linearRed += mix * (bound - c.linearRed)
+        c.linearGreen += mix * (bound - c.linearGreen)
+        c.linearBlue += mix * (bound - c.linearBlue)
+        return Color(c)
+    }
+}
 
 private struct MacGlassKey: EnvironmentKey {
     static let defaultValue = false
 }
 
 extension EnvironmentValues {
+    @Entry var quantGlassTint: Color? = nil
     var quantGlass: Bool {
         get { self[MacGlassKey.self] }
         set { self[MacGlassKey.self] = newValue }
@@ -16,6 +50,7 @@ extension EnvironmentValues {
 /// running operation and a field may be the window's first responder.
 private struct NavigationSurface: ViewModifier {
     @Environment(\.quantGlass) private var enabled
+    @Environment(\.quantGlassTint) private var tint
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let radius: CGFloat
@@ -26,13 +61,17 @@ private struct NavigationSurface: ViewModifier {
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
             let responds = interactive && isEnabled && !reduceMotion
-            content.glassEffect(enabled ? .regular.interactive(responds) : .identity, in: shape)
+            content.glassEffect(enabled ? .regular.tint(tint).interactive(responds) : .identity, in: shape)
         } else {
-            content.background { if enabled { shape.fill(.regularMaterial) } }
+            content.background { if enabled { frosted(shape) } }
         }
         #else
-        content.background { if enabled { shape.fill(.regularMaterial) } }
+        content.background { if enabled { frosted(shape) } }
         #endif
+    }
+
+    private func frosted(_ shape: RoundedRectangle) -> some View {
+        shape.fill(.regularMaterial).overlay { if let tint { shape.fill(tint) } }
     }
 }
 
@@ -102,8 +141,11 @@ struct MacSearchField: View {
     @Binding var query: String
     var focus: FocusState<Bool>.Binding? = nil
     var shortcut = false
+    var feedback: (hint: String, announcement: String?)? = nil
+    var navigate: ((Int) -> Bool)? = nil
     var submit: () -> Void = {}
     @FocusState private var localFocus: Bool
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.quantGlass) private var glass
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -112,13 +154,25 @@ struct MacSearchField: View {
         let shape = RoundedRectangle(cornerRadius: glass ? 18 : 9, style: .continuous)
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass").font(.body.weight(.medium)).accessibilityHidden(true)
-            TextField(prompt, text: $query).textFieldStyle(.plain)
+            TextField(QLanguage.label(prompt), text: $query).textFieldStyle(.plain)
                 .focused(field).onSubmit(submit)
+                .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { key in
+                    guard let navigate, key.modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+                          (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                    else { return .ignored }
+                    return navigate(key.key == .downArrow ? 1 : -1) ? .handled : .ignored
+                }
                 .onExitCommand { query = ""; field.wrappedValue = false }
-                .accessibilityLabel(prompt)
+                .accessibilityLabel(QLanguage.label(prompt))
+                .accessibilityHint(Text(verbatim: feedback?.hint ?? ""))
+                .onChange(of: feedback?.announcement) { _, message in
+                    if voiceOver, field.wrappedValue, let message {
+                        AccessibilityNotification.Announcement(message).post()
+                    }
+                }
             if query.isEmpty {
                 if shortcut && !field.wrappedValue {
-                    Text("⌘K").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Text("⌘K").font(.caption.weight(.medium)).foregroundStyle(MacInk.hint)
                         .accessibilityHidden(true)
                 }
             } else {
@@ -128,7 +182,7 @@ struct MacSearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill").frame(width: 17, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .buttonStyle(.plain).foregroundStyle(MacInk.hint)
                 .accessibilityLabel("Clear search").help("Clear search")
             }
         }
@@ -151,7 +205,7 @@ struct MacPageBar<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
     var body: some View {
         HStack(spacing: 10) {
-            Text(title).font(.system(size: 22, weight: .bold)).accessibilityAddTraits(.isHeader)
+            Text(QLanguage.label(title)).font(.system(size: 22, weight: .bold)).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             HStack(spacing: 8) { actions() }
         }

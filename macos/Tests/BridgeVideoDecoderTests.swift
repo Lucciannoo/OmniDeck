@@ -9,7 +9,7 @@ private struct BridgeVideoDecoderTests {
     private static let frames = 60
 
     private static func check(_ condition: Bool, _ why: String) throws {
-        if !condition { throw QError(why) }
+        if !condition { throw QError(verbatim: why) }
     }
 
     /// The four corners identify rotation and reflection. Six cells in the
@@ -33,7 +33,8 @@ private struct BridgeVideoDecoderTests {
         process.standardOutput = pipe
         process.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", filters.joined(separator: ","),
                              "-frames:v", String(count), "-an", "-pix_fmt", "yuv420p", "-c:v", "libx264",
-                             "-profile:v", "baseline", "-level:v", "3.1", "-preset", "ultrafast", "-tune",
+                             "-profile:v", "baseline", "-level:v", max(width, height) > 1280 ? "4.0" : "3.1",
+                             "-preset", "ultrafast", "-tune",
                              "zerolatency", "-g", String(keyInterval), "-sc_threshold", "0", "-threads", "2",
                              "-x264-params", "aud=1:repeat-headers=1:bframes=0:slices=4", "-f", "h264", "pipe:1"]
         try process.run()
@@ -96,8 +97,10 @@ private struct BridgeVideoDecoderTests {
         try reject(delta, true, "incorrect predictive flag")
         try reject(idr + idr, true, "two access units")
         try reject(idr + Data([0,0,1]), true, "dangling start code")
-        try reject(try encode(1296, 240, count: 1)[0], true, "excessive width")
-        try reject(try encode(240, 1296, count: 1)[0], true, "excessive height")
+        try reject(try encode(1936, 240, count: 1)[0], true, "excessive width")
+        try reject(try encode(240, 1936, count: 1)[0], true, "excessive height")
+        try reject(try encode(1920, 1104, count: 1)[0], true, "excessive area")
+        try reject(try encode(1762, 1170, count: 1)[0], true, "too many coded blocks")
 
         try check(idr.count < 640_000, "Synthetic IDR exceeded the transport limit.")
         let boundary = idr + Data(repeating: 0, count: 640_000 - idr.count)
@@ -121,7 +124,7 @@ private struct BridgeVideoDecoderTests {
         let decoder = BridgeVideoDecoder()
         let first = try encode(960, 540, count: frames)
         var retained: CVPixelBuffer?
-        for (w, h) in [(960,540), (1280,720), (540,960), (720,1280)] {
+        for (w, h) in [(960,540), (1280,720), (1920,1080), (540,960), (720,1280), (1080,1920)] {
             let packets = w == 960 ? first : try encode(w, h, count: frames)
             var times = [Double]()
             for index in packets.indices {

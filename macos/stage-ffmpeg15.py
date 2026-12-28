@@ -5,6 +5,9 @@ Run /usr/bin/python3 macos/stage-ffmpeg15.py EMPTY_DIRECTORY to download the
 pinned bottles from Homebrew's registry. For offline use, add --bottles DIR
 containing NAME.tar.gz for every entry below. No brew installation or source
 build is performed. Keep stage-ffmpeg.py next to this file.
+
+These pins provide arm64 only. Use stage-ffmpeg.py with local Homebrew inputs
+for other architectures.
 """
 
 import argparse
@@ -112,7 +115,7 @@ def discover(cellar, local):
             return source
         files[source] = Path("tools" if tool else "lib") / path.name
         imports[source] = {}
-        names = stage.install_names(source)
+        names = stage.install_names(source, "arm64")
         for name in names if tool else names[1:]:
             if name.startswith(stage.SYSTEM):
                 continue
@@ -131,7 +134,7 @@ def discover(cellar, local):
 
 
 def document(root, files, minimum):
-    stage.document(root, files, minimum)
+    stage.document(root, files, minimum, ("arm64",))
     folder = root / "licenses" / "FFmpeg"
     readme = folder / "README.txt"
     text = readme.read_text(encoding="utf-8")
@@ -151,6 +154,8 @@ def main():
     parser.add_argument("destination", type=Path)
     parser.add_argument("--bottles", type=Path, help="Local archive folder for offline builds")
     args = parser.parse_args()
+    if stage.requested_arches() != ("arm64",):
+        parser.error("The pinned macOS 15 bottles support arm64 only")
     dest = args.destination.resolve()
     if dest.is_relative_to(stage.BREW) or (dest.exists() and any(dest.iterdir())):
         parser.error("Use an empty staging directory outside Homebrew")
@@ -160,11 +165,11 @@ def main():
         files, imports = discover(temp / "Cellar", args.bottles)
         root = temp / "stage"
         root.mkdir()
-        minimum = stage.stage_binaries(root, files, imports)
+        minimum = stage.stage_binaries(root, files, imports, ("arm64",))
         if minimum != "15.0":
             raise ValueError(f"Unexpected deployment target: macOS {minimum}")
         root = root.rename(temp / "Relocated Resources")
-        stage.test_relocation(root, temp / "test clip.mp4")
+        stage.test_relocation(root, temp / "test clip.mp4", ("arm64",))
         document(root, files, minimum)
         for folder in ("tools", "lib", "licenses"):
             (root / folder).rename(dest / folder)

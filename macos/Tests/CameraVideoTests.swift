@@ -24,8 +24,9 @@ private enum AVC {
         process.standardOutput = pipe
         process.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", filters.joined(separator: ","),
                              "-frames:v", String(frames), "-an", "-pix_fmt", "yuv420p", "-c:v", "libx264",
-                             "-threads", "2", "-profile:v", "baseline", "-level:v", "3.1", "-preset", "veryfast",
-                             "-tune", "zerolatency", "-b:v", height == 540 ? "1400k" : "2200k",
+                             "-threads", "2", "-profile:v", "baseline", "-level:v", height > 720 ? "4.0" : "3.1",
+                             "-preset", "veryfast", "-tune", "zerolatency",
+                             "-b:v", height == 540 ? "1400k" : height == 720 ? "2200k" : "4000k",
                              "-x264-params", "aud=1:repeat-headers=1:scenecut=0:keyint=30:min-keyint=30:bframes=0",
                              "-f", "h264", "pipe:1"]
         try process.run()
@@ -98,10 +99,10 @@ private final class VideoConnection {
 
     func connect(firstFrame: Data) async throws {
         sequence = 0
-        controller.start(BridgeSelection(mode: "wificam", ip: "127.0.0.1", display: 0, route: 0, typing: false))
+        controller.start(BridgeSelection(mode: .camera, ip: "127.0.0.1", route: 0, typing: false))
         try await CameraStreamTests.wait("pairing URL") { self.controller.phase != .preparing }
         guard controller.phase == .scanning, let endpoint = URL(string: controller.obs),
-              endpoint.scheme == "http", endpoint.host == "127.0.0.1" else { throw QError(controller.message) }
+              endpoint.scheme == "http", endpoint.host == "127.0.0.1" else { throw QError(verbatim: controller.message) }
         url = endpoint
         phone = try Phone(controller.address, pin: controller.fingerprint)
         let code = try await phone.post("pair")
@@ -174,6 +175,19 @@ private final class VideoConnection {
             if result.status == 415 { failed = true; break }
         }
         try check(failed && controller.preview == nil, "Native decoder failure never reached the phone.")
+        // A reset must be independent. Exercise a successor arriving on another
+        // socket first, then a late key from the failed session.
+        try await phone.request("video", sequence: next(), bytes: delta, reset: true, expecting: [400])
+        try await phone.request("video", sequence: next(), bytes: first, previous: 1, reset: true, expecting: [400])
+        let stale = next(), fresh = next(), second = next()
+        async let successor = phone.request("video", sequence: second, bytes: delta, previous: fresh)
+        try await Task.sleep(nanoseconds: 25_000_000)
+        try await phone.request("video", sequence: fresh, bytes: first, reset: true)
+        _ = try await successor
+        try await expectFrame(2)
+        try await phone.request("video", sequence: stale, bytes: first, reset: true)
+        try await phone.request("video", sequence: next(), bytes: frames[2].bytes, previous: second)
+        try await expectFrame(3)
         let jpeg = try Scene.frames(height: 540, count: 8)[7].bytes
         try await phone.post("put", sequence: next(), bytes: jpeg)
         try await expectFrame(8, codec: "JPEG")
@@ -232,13 +246,15 @@ private final class VideoConnection {
         try await phone.post("put", sequence: next(), bytes: jpeg)
         try await phone.post("video", sequence: next(), bytes: frames[30].bytes)
         try await expectFrame(31)
+        try await phone.request("video", sequence: next(), bytes: frames[60].bytes, reset: true)
+        try await expectFrame(61)
         try await clear()
         try await reader.value
         let ids = log.snapshot().obs.map(\.id)
         guard let fallback = ids.firstIndex(of: 8) else { throw QError("OBS missed the JPEG fallback.") }
-        try check(ids.last == 31 && ids.dropFirst(fallback+1).allSatisfy { $0 == 31 },
+        try check(ids.dropFirst(fallback+1) == [31, 61],
                   "OBS replayed an old JPEG across codec sessions: \(ids).")
-        print("Approval, malformed groups, 415 fallback, 429 backpressure, order, stale uploads, snapshot and clear OK.")
+        print("Approval, malformed groups, 415 recovery, OBS continuity, 429 backpressure, order, stale uploads and clear OK.")
     }
 
     func run(_ frames: [Frame], height: Int) async throws -> VideoResult {
@@ -269,6 +285,10 @@ private final class VideoConnection {
         try surface.verify(controller.preview)
         try check(controller.camera.codec == "H.264" && controller.preview.map(Scene.tag) == frames.last?.id,
                   "Last predictive picture was not displayed.")
+        let stream = controller.camera.stream
+        try check(stream?.resolution == "\(height)p" && stream?.width == height * 16 / 9 &&
+                  stream?.height == height && (stream?.megabits ?? 0) > 0 && stream?.image.width == 960,
+                  "The UI should report stream dimensions separately from the scaled preview.")
         try await clear()
         try surface.verify(nil)
         try await reader.value
@@ -321,7 +341,7 @@ private final class VideoConnection {
 private struct CameraVideoTests {
     @MainActor static func main() async {
         guard Q.executable("node") != nil else {
-            print("Node.js is optional in minimal builds. Camera AVC checks skipped.")
+            print("SKIP suite · H.264 loopback requires Node.js.")
             return
         }
         let connection = VideoConnection()
@@ -332,8 +352,9 @@ private struct CameraVideoTests {
             try await connection.validate(small)
             let low = try await connection.run(small, height: 540)
             let high = try await connection.run(large, height: 720)
+            let full = try await connection.run(AVC.generate(height: 1080), height: 1080)
             if let path = ProcessInfo.processInfo.environment["QUANT_CAMERA_VIDEO_TRACE"] {
-                try JSONEncoder().encode([low, high]).write(to: URL(fileURLWithPath: path), options: .atomic)
+                try JSONEncoder().encode([low, high, full]).write(to: URL(fileURLWithPath: path), options: .atomic)
             }
             try await connection.stopWhileBusy(small)
             try await connection.connect(firstFrame: small[0].bytes)

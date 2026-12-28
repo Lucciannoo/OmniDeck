@@ -50,8 +50,8 @@ final class BridgeTouch {
         case secureInput, modifiers
         var reason: String {
             switch self {
-            case .secureInput: return "Input paused. Leave the password field or turn off secure keyboard entry in the active app."
-            case .modifiers: return "Input paused. Release ⌘, ⌥, Control or Fn on the Mac."
+            case .secureInput: return String(localized: "Input paused. Leave the password field or turn off secure keyboard entry in the active app.")
+            case .modifiers: return String(localized: "Input paused. Release ⌘, ⌥, Control or Fn on the Mac.")
             }
         }
     }
@@ -153,7 +153,7 @@ extension BridgeTouch {
             NSApp.isActive && NSEvent.pressedMouseButtons == 0 &&
                 currentBlock == nil && QInputAccess.pointer.granted
         }
-        let stopped = "Check access and keep the mouse still."
+        let stopped = String(localized: "Check access and keep the mouse still.")
         guard canMove(), let start = CGEvent(source: nil)?.location else { return stopped }
         let probe = BridgeTouch()
         for delta in [12, -12] {
@@ -164,6 +164,6 @@ extension BridgeTouch {
             guard let actual = CGEvent(source: nil)?.location,
                   abs(actual.x - target.x) < 1, abs(actual.y - target.y) < 1 else { return stopped }
         }
-        return "Pointer moved and returned."
+        return String(localized: "Pointer moved and returned.")
     }
 }

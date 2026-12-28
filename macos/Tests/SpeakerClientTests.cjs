@@ -71,7 +71,7 @@ async function phone({mac=true,lang='en',session={type:'auto'},mode='speaker'}={
     setInterval:(fn,ms)=>set(fn,ms,true),setTimeout:set,clearInterval:clear,clearTimeout:clear,
     addEventListener:(key,fn)=>events[key]=fn};
   let source=script.replace('__API__','/').replace('__MODE__',mode);
-  if(mac)source=source.replace('__SPEAKER_STATUS__','1').replace(/\bPC\b/g,'Mac');
+  if(mac)source=source.replace('/*__QUANT_HOST__*/','const quantMac={lang:"en",labels:{}};');
   vm.runInNewContext(source,env);
   await settle();
   const tap=async key=>{nodes[key].onclick();await settle()};

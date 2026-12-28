@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Prepare local FFmpeg resources for a private Apple Silicon build of QUANT.
+"""Prepare local Homebrew FFmpeg resources for a private QUANT build.
 
 Usage: /usr/bin/python3 macos/stage-ffmpeg.py EMPTY_DIRECTORY
 Keep tools/, lib/ and licenses/ together when copying to Contents/Resources.
+QUANT_ARCH selects arm64, x86_64 or universal and defaults to the host.
+Universal inputs must already contain both slices throughout the dependency graph.
 This script never installs packages, downloads files or edits the Homebrew keg.
 """
 
 import argparse
 import json
+import os
+import platform
 import re
 import shutil
 import subprocess
@@ -15,7 +19,12 @@ import tempfile
 from pathlib import Path
 
 
-BREW = Path("/opt/homebrew")
+ARCHES = {"arm64": ("arm64",), "x86_64": ("x86_64",),
+          "universal": ("arm64", "x86_64")}
+HOST = platform.machine()
+REQUEST = os.environ.get("QUANT_ARCH", HOST)
+BREW = Path("/usr/local" if (REQUEST == "x86_64" or
+            REQUEST == "universal" and HOST == "x86_64") else "/opt/homebrew")
 CELLAR = (BREW / "Cellar").resolve()
 SYSTEM = ("/System/Library/", "/usr/lib/")
 NOTICE = ("license", "licence", "copying", "copyright", "authors", "notice", "patent")
@@ -32,12 +41,21 @@ def run(*args, trace=False):
     return result.stdout
 
 
-def install_names(binary):
-    lines = run("otool", "-arch", "arm64", "-L", binary).splitlines()
+def requested_arches():
+    if REQUEST not in ARCHES:
+        raise ValueError(f"Unsupported QUANT_ARCH: {REQUEST}")
+    return ARCHES[REQUEST]
+
+
+def install_names(binary, arch):
+    # otool can succeed on a thin file even when the requested slice is absent.
+    if arch not in run("lipo", "-archs", binary).split():
+        raise ValueError(f"{binary} does not contain {arch}")
+    lines = run("otool", "-arch", arch, "-L", binary).splitlines()
     return [line.strip().split(" (compatibility version")[0] for line in lines[1:]]
 
 
-def discover():
+def discover(arches):
     """Map resolved source paths to destination paths and their original imports."""
     files = {}
     imports = {}
@@ -53,14 +71,15 @@ def discover():
             raise ValueError(f"Two Homebrew libraries map to {relative}")
         files[source] = relative
         imports[source] = {}
-        names = install_names(source)
-        # A dylib's first otool -L entry is its own LC_ID_DYLIB.
-        for name in names if is_tool else names[1:]:
-            if name.startswith(SYSTEM):
-                continue
-            if not name.startswith("/") or not name.endswith(".dylib"):
-                raise ValueError(f"Unsupported Homebrew dependency in {source}: {name}")
-            imports[source][name] = visit(Path(name))
+        for arch in arches:
+            names = install_names(source, arch)
+            # A dylib's first otool -L entry is its own LC_ID_DYLIB.
+            for name in names if is_tool else names[1:]:
+                if name.startswith(SYSTEM):
+                    continue
+                if not name.startswith("/") or not name.endswith(".dylib"):
+                    raise ValueError(f"Unsupported Homebrew dependency in {source}: {name}")
+                imports[source][name] = visit(Path(name))
         return source
 
     for tool in ("ffmpeg", "ffprobe"):
@@ -70,12 +89,21 @@ def discover():
     return files, imports
 
 
-def stage_binaries(root, files, imports):
+def stage_binaries(root, files, imports, arches):
     versions = []
     for source, relative in files.items():
         target = root / relative
         target.parent.mkdir(exist_ok=True)
-        shutil.copyfile(source, target)
+        slices = run("lipo", "-archs", source).split()
+        if not set(arches).issubset(slices):
+            raise ValueError(f"{source} does not contain all requested slices: {arches}")
+        if set(slices) == set(arches):
+            shutil.copyfile(source, target)
+        elif len(arches) == 1:
+            run("lipo", "-thin", arches[0], source, "-output", target)
+        else:
+            options = [option for arch in arches for option in ("-extract", arch)]
+            run("lipo", source, *options, "-output", target)
         target.chmod(0o755)
         library = relative.parent.name == "lib"
         prefix = "@loader_path/" if library else "@executable_path/../lib/"
@@ -86,25 +114,26 @@ def stage_binaries(root, files, imports):
             run("install_name_tool", *options, target)
         run("codesign", "--force", "--sign", "-", "--timestamp=none", target)
         run("codesign", "--verify", "--strict", target)
-        for name in install_names(target):
-            if not name.startswith(SYSTEM) and name != prefix + Path(name).name:
-                raise ValueError(f"Non-relocatable install name in {target}: {name}")
-        commands = run("otool", "-arch", "arm64", "-l", target)
-        if re.search(r"^\s*path /", commands, re.MULTILINE):
-            raise ValueError(f"Unexpected absolute run path in {target}")
-        version = re.search(r"^\s*minos ([0-9.]+)", commands, re.MULTILINE)
-        if version is None:
-            raise ValueError(f"Cannot determine minimum macOS for {target}")
-        versions.append(version.group(1))
+        for arch in arches:
+            for name in install_names(target, arch):
+                if not name.startswith(SYSTEM) and name != prefix + Path(name).name:
+                    raise ValueError(f"Non-relocatable install name in {target}: {name}")
+            commands = run("otool", "-arch", arch, "-l", target)
+            if re.search(r"^\s*path /", commands, re.MULTILINE):
+                raise ValueError(f"Unexpected absolute run path in {target}")
+            version = re.search(r"^\s*minos ([0-9.]+)", commands, re.MULTILINE)
+            if version is None:
+                raise ValueError(f"Cannot determine minimum macOS for {target} ({arch})")
+            versions.append(version.group(1))
     return max(versions, key=lambda version: tuple(map(int, version.split("."))))
 
 
-def document(root, files, minimum):
+def document(root, files, minimum, arches):
     dest = root / "licenses" / "FFmpeg"
     dest.mkdir(parents=True)
     (dest / "minimum-macos.txt").write_text(minimum + "\n")
     description = [
-        "QUANT local build for Apple Silicon", f"Minimum macOS for FFmpeg: {minimum}",
+        f"QUANT local build for {', '.join(arches)}", f"Minimum macOS for FFmpeg: {minimum}",
         "Private local use. This package was not prepared for redistribution.",
         "The binaries below are Homebrew copies with relative Mach-O install names",
         "and ad hoc signatures. The installed notices are included alongside this",
@@ -130,19 +159,21 @@ def document(root, files, minimum):
         (dest / (report + ".txt")).write_text(listing, encoding="utf-8")
 
 
-def test_relocation(root, sample):
+def test_relocation(root, sample, arches):
     ffmpeg = root / "tools" / "ffmpeg"
     ffprobe = root / "tools" / "ffprobe"
-    run(ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
-        "color=black:s=160x90:r=10:d=0.3", "-f", "lavfi", "-i",
-        "anullsrc=r=48000:cl=stereo:d=0.3", "-c:v", "libx264", "-preset",
-        "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", sample, trace=True)
-    info = run(ffprobe, "-v", "error", "-show_entries", "stream=codec_name",
-               "-of", "json", sample, trace=True)
-    if {s["codec_name"] for s in json.loads(info)["streams"]} != {"h264", "aac"}:
-        raise ValueError(f"Unexpected media streams after relocation: {info}")
-    run(ffmpeg, "-nostdin", "-xerror", "-v", "error", "-i", sample, "-f",
-        "null", "-", trace=True)
+    for arch in arches:
+        prefix = ("/usr/bin/arch", "-" + arch)
+        run(*prefix, ffmpeg, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+            "color=black:s=160x90:r=10:d=0.3", "-f", "lavfi", "-i",
+            "anullsrc=r=48000:cl=stereo:d=0.3", "-c:v", "libx264", "-preset",
+            "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", sample, trace=True)
+        info = run(*prefix, ffprobe, "-v", "error", "-show_entries", "stream=codec_name",
+                   "-of", "json", sample, trace=True)
+        if {s["codec_name"] for s in json.loads(info)["streams"]} != {"h264", "aac"}:
+            raise ValueError(f"Unexpected media streams after relocation: {info}")
+        run(*prefix, ffmpeg, "-nostdin", "-xerror", "-v", "error", "-i", sample,
+            "-f", "null", "-", trace=True)
 
 
 def main():
@@ -151,15 +182,16 @@ def main():
     dest = parser.parse_args().destination.resolve()
     if dest.is_relative_to(BREW) or (dest.exists() and any(dest.iterdir())):
         parser.error("Use an empty staging directory outside Homebrew")
-    files, imports = discover()
+    arches = requested_arches()
+    files, imports = discover(arches)
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest) as scratch:
         root = Path(scratch) / "stage"
         root.mkdir()
-        minimum = stage_binaries(root, files, imports)
+        minimum = stage_binaries(root, files, imports, arches)
         root = root.rename(Path(scratch) / "Relocated Resources")
-        test_relocation(root, Path(scratch) / "test clip.mp4")
-        document(root, files, minimum)
+        test_relocation(root, Path(scratch) / "test clip.mp4", arches)
+        document(root, files, minimum, arches)
         for folder in ("tools", "lib", "licenses"):
             (root / folder).rename(dest / folder)
     print(f"Verified FFmpeg and ffprobe with {len(files) - 2} libraries "

@@ -3,6 +3,7 @@ import SwiftUI
 struct MacToolDetail: View {
     let tool: MacTool
     let favorite: Bool
+    var returnTo: MacLocation = .tools
     var back: () -> Void
     var toggle: () -> Void
     @Environment(\.quantGlass) private var glass
@@ -15,7 +16,7 @@ struct MacToolDetail: View {
                     // These panels explain their limits inline, next to the relevant action.
                     if let info = tool.info, !["restore", "display", "clicker"].contains(tool.id) {
                         Label(info, systemImage: "info.circle")
-                            .font(.callout).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(MacInk.hint)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     panel.frame(maxWidth: .infinity, alignment: .leading)
@@ -35,15 +36,26 @@ struct MacToolDetail: View {
                     .frame(width: 34, height: 34).contentShape(Rectangle())
             }
             .buttonStyle(MacBarButtonStyle())
-            .help("Back to tools (⌘[)")
-            .accessibilityLabel("Back to tools")
+            .help(Text(verbatim: returnTo.backLabel + " (⌘[)"))
+            .accessibilityLabel(Text(verbatim: returnTo.backLabel))
             MacToolIcon(tool: tool, size: 38)
             VStack(alignment: .leading, spacing: 2) {
                 Text(tool.title).font(.system(size: 19, weight: .bold)).accessibilityAddTraits(.isHeader)
-                Text(tool.sub).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                Text(tool.sub).font(.system(size: 12.5)).foregroundStyle(MacInk.hint)
             }
             Spacer(minLength: 8)
-            MacFavoriteButton(active: favorite, toggle: toggle, inBar: true)
+            // Give adjacent controls one material surface and separate focus targets.
+            HStack(spacing: 4) {
+                if let example = tool.example {
+                    ToolHelpButton(example: example)
+                    Rectangle().fill(Color(nsColor: .separatorColor))
+                        .frame(width: 1, height: 15).accessibilityHidden(true)
+                }
+                MacFavoriteButton(tool: tool, active: favorite, toggle: toggle, inBar: true)
+            }
+            .background {
+                Capsule().fill(.primary.opacity(0.045)).navigationGlass(17, interactive: true)
+            }
         }
         .padding(.horizontal, 22)
         .frame(minHeight: 68)
@@ -53,8 +65,8 @@ struct MacToolDetail: View {
     @ViewBuilder private var panel: some View {
         let id = tool.id
         switch tool.panel {
-        case .media: MediaPanel(id: id)
-        case .images: PicturePanel(id: id)
+        case .media: MediaPanel(tool: tool)
+        case .images: PicturePanel(tool: tool)
         case .text: TextPanel(id: id)
         case .colors: ColorPanel(id: id)
         case .utilities: UtilityPanel(id: id)
@@ -65,8 +77,11 @@ struct MacToolDetail: View {
         case .mic: MicPanel(id: id)
         case .online: DownloadPanel(id: id)
         case .phone: PhonePanel(id: id)
-        case .bridge: BridgePanel(id: id)
-        case .system: SystemPanel(id: id)
+        case .bridge:
+            if let mode = BridgeMode(rawValue: id) { BridgePanel(mode: mode) }
+        case .network: NetworkQualityView()
+        case .display: DisplayColourView()
+        case .clicker: AutoClickerView()
         case .mixer: MixerPanel(id: id)
         case .recovery: RecoveryPanel(id: id)
         case .privacy: PrivacyPanel(id: id)

@@ -24,14 +24,13 @@ final class PointerClicker: NSObject, ObservableObject {
 
     func start(rate: ClickRate, limit: Int?) {
         guard !busy else { return }
-        guard limit.map({ $0 > 0 }) ?? true else { status = "Enter a positive click count."; return }
-        guard QInputAccess.pointer.granted else { status = "Allow pointer clicks in System Settings."; return }
-        guard let screen = NSScreen.main else { status = "No display available."; return }
+        guard limit.map({ $0 > 0 }) ?? true else { status = String(localized: "Enter a positive click count."); return }
+        guard QInputAccess.pointer.granted else { status = String(localized: "Allow QUANT to control the pointer in System Settings."); return }
+        guard let screen = NSScreen.main else { status = String(localized: "No display available."); return }
         busy = true
         showPanel(on: screen)
         let center = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
-                     NSWorkspace.sessionDidResignActiveNotification] {
+        for name in QSession.interruptions {
             center.addObserver(self, selector: #selector(interrupted(_:)), name: name, object: nil)
         }
         heartbeat = .now
@@ -52,17 +51,17 @@ final class PointerClicker: NSObject, ObservableObject {
                 let start = ContinuousClock.now
                 for second in 0..<3 {
                     try validate()
-                    status = "Hover over another app · \(3 - second) s"
+                    status = String(localized: "Hover over another app · \(3 - second) s")
                     try await ContinuousClock().sleep(until: start + .seconds(second + 1))
                 }
                 try validate()
                 target = try capture()
                 try await rate.run(limit: limit) { ordinal in
                     try postClick()
-                    status = limit.map { "Sent \(ordinal) of \($0) clicks" } ?? "Clicks sent · \(ordinal)"
+                    status = limit.map { String(localized: "Sent \(ordinal) of \($0) clicks") } ?? String(localized: "Clicks sent · \(ordinal)")
                 }
                 try Task.checkCancellation()
-                finish("Completed · \(status)")
+                finish(String(localized: "Completed · \(status)"))
             } catch {
                 if !Task.isCancelled { finish(error.localizedDescription) }
             }
@@ -70,7 +69,7 @@ final class PointerClicker: NSObject, ObservableObject {
     }
 
     @objc func stop() {
-        if busy { finish("Stopped.") }
+        if busy { finish(String(localized: "Stopped.")) }
     }
 
     @objc private func interrupted(_ note: Notification) { stop() }
@@ -155,17 +154,17 @@ final class PointerClicker: NSObject, ObservableObject {
     private func showPanel(on screen: NSScreen) {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 364, height: 68),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "QUANT Auto clicker"
+        panel.title = String(localized: "QUANT Auto clicker")
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let label = NSTextField(labelWithString: "")
         label.frame = NSRect(x: 14, y: 37, width: 244, height: 20)
-        let hint = NSTextField(labelWithString: "Hold Control to stop")
+        let hint = NSTextField(labelWithString: String(localized: "Hold Control to stop"))
         hint.textColor = .secondaryLabelColor
         hint.frame = NSRect(x: 14, y: 13, width: 244, height: 20)
-        let button = NSButton(title: "Stop", target: self, action: #selector(stop))
+        let button = NSButton(title: String(localized: "Stop"), target: self, action: #selector(stop))
         button.frame = NSRect(x: 260, y: 17, width: 92, height: 34)
         for view in [label, hint, button] as [NSView] { panel.contentView?.addSubview(view) }
         self.label = label

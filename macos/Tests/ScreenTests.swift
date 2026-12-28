@@ -1,4 +1,4 @@
-// Build with Shared.swift and Screen.swift. Pass an existing scratch directory.
+// Run with python3 macos/test.py QUANT.app --only ScreenTests. Pass an existing scratch directory.
 // Capture commands are intercepted. No real display, pasteboard or downloads.
 import AppKit
 import CoreText
@@ -32,6 +32,7 @@ import UniformTypeIdentifiers
         try await screenshots(root)
         try await recognition(root)
         try await liveFrames()
+        try await paddedFrames()
         try await translation(root)
     }
 
@@ -211,6 +212,20 @@ import UniformTypeIdentifiers
         let clipped = QScreenRegion.clipped(from: CGPoint(x: 441.2, y: 133.4), to: CGPoint(x: 41, y: 42), in: size)
         try check(clipped == CGRect(x: 41, y: 42, width: 401, height: 92), "reverse drag and pixel alignment")
         let top = QScreenRegion.clipped(from: CGPoint(x: 920, y: size.height / 2), to: CGPoint(x: -10, y: -15), in: size)
+        let screen = CGSize(width: 400.5, height: 200.5)
+        func step(_ rect: CGRect, _ x: CGFloat, _ y: CGFloat, resize: Bool = false) -> CGRect {
+            QScreenRegion.adjusted(rect, by: CGVector(dx: x, dy: y), resize: resize, in: screen)
+        }
+        let strip = step(.zero, 10, 0)
+        try check(strip == CGRect(x: 50, y: 30, width: 320, height: 140), "Centered reading area")
+        let edge = step(strip, -1_000, 1_000)
+        try check(edge.origin == CGPoint(x: 0, y: 60), "Moved beyond display edges")
+        let reduced = step(edge, -1_000, -1_000, resize: true)
+        try check(reduced.size == CGSize(width: 8, height: 8), "Reading area became too small")
+        let enlarged = step(reduced, 1_000, 1_000, resize: true)
+        try check(enlarged == CGRect(x: 0, y: 60, width: 400, height: 140), "Resized beyond display")
+        try check(QScreenRegion.adjusted(.zero, by: .zero, resize: false,
+                                          in: CGSize(width: 7, height: 100)).isEmpty, "Invalid screen size")
         let region = QScreenRegion(display: 0, size: size, rect: top)
         let config = try region.configuration(scale: 2)
         try check(config.width == local.width && config.height == local.height / 2 && config.sourceRect == top &&
@@ -220,6 +235,13 @@ import UniformTypeIdentifiers
         try check(retina.width == 2880 && retina.height == 1620 && retina.queueDepth == 3 &&
                   retina.minimumFrameInterval.seconds == 0.2 && !retina.capturesAudio && !retina.captureMicrophone,
                   "Retina memory budget, cadence and silent video")
+        for (size, width, height) in [(CGSize(width: 5120, height: 1440), 2880, 810),
+                                     (CGSize(width: 1440, height: 5120), 810, 2880)] {
+            let rect = CGRect(origin: .zero, size: size)
+            let config = try QScreenRegion(display: 0, size: size, rect: rect).configuration(scale: 2)
+            try check(config.width == width && config.height == height && config.sourceRect == rect,
+                      "large logical regions retain their aspect ratio within the pixel cap")
+        }
         let area = config.sourceRect.applying(CGAffineTransform(scaleX: 2, y: 2))
         let first = local.cropping(to: area)!
         let last = local.cropping(to: area.offsetBy(dx: 0, dy: area.height))!
@@ -230,6 +252,18 @@ import UniformTypeIdentifiers
 
         let vision = await QReaderLanguage.choices(translates: false)
         try check(vision.contains(where: { $0.id == "en" }), "Vision language list")
+        if QVisionText.translated {
+            // The directed fast recognizer has fewer languages. A selected
+            // language must never silently become English on that path.
+            do {
+                _ = try await QVisionText.read(local, language: "zxx")
+                throw QError("Accepted an unsupported recognition language.")
+            } catch let error as QError {
+                try check(error.localizedDescription == QVisionText.translationHint, "Rosetta language help")
+            }
+        }
+        print("Vision recognition mode", QVisionText.translated ? "translated fast" : "native accurate",
+              "with", vision.count, "languages")
         let german = try await QScreenImage.recognize(textImage(["GRÜNE WIESE 8217"], dark: true), language: "de-AT")
         let normalized = german.folding(options: [.diacriticInsensitive], locale: Locale(identifier: "de")).uppercased()
         try check(normalized.contains("GRUNE") && normalized.contains("8217"), "German dark mode OCR: \(german)")
@@ -292,13 +326,16 @@ import UniformTypeIdentifiers
         return c.makeImage()!
     }
 
-    static func buffer(_ image: CGImage) throws -> CVPixelBuffer {
+    static func buffer(_ image: CGImage, padding: UInt8 = 0) throws -> CVPixelBuffer {
         var result: CVPixelBuffer?
-        guard CVPixelBufferCreate(nil, image.width, image.height, kCVPixelFormatType_32BGRA, nil, &result) == kCVReturnSuccess,
+        guard CVPixelBufferCreate(nil, image.width, image.height, kCVPixelFormatType_32BGRA,
+                                  [kCVPixelBufferBytesPerRowAlignmentKey: 256] as CFDictionary, &result) == kCVReturnSuccess,
               let result, CVPixelBufferLockBaseAddress(result, []) == kCVReturnSuccess else {
             throw QError("Failed to build a BGRA fixture.")
         }
         defer { CVPixelBufferUnlockBaseAddress(result, []) }
+        guard let base = CVPixelBufferGetBaseAddress(result) else { throw QError("Missing BGRA pixels.") }
+        memset(base, Int32(padding), CVPixelBufferGetBytesPerRow(result) * image.height)
         let format = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         let c = CGContext(data: CVPixelBufferGetBaseAddress(result), width: image.width, height: image.height,
                           bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(result),
@@ -363,6 +400,38 @@ import UniformTypeIdentifiers
                       "skip static frames and read moving subtitles at \(scale)×")
             print("Live OCR at \(1920 * scale)×\(1080 * scale) read both subtitle changes in \(ContinuousClock.now - start).")
         }
+    }
+
+    @MainActor static func paddedFrames() async throws {
+        let crop = CGRect(x: 0, y: 0, width: 1450, height: 172)
+        guard let first = textImage(["NORTH 2486"]).cropping(to: crop),
+              let second = textImage(["SOUTH 7352"]).cropping(to: crop) else {
+            throw QError("Could not crop synthetic text.")
+        }
+        let original = try buffer(first, padding: 0)
+        let padded = try buffer(first, padding: 255)
+        let changed = try buffer(second, padding: 255)
+        try check(CVPixelBufferGetBytesPerRow(original) > Int(crop.width) * 4, "fixture has row padding")
+        let stream = QScreenFrames()
+        var iterator = stream.delivery.stream.makeAsyncIterator()
+        let inputs = [original, padded, changed]
+        var index = 0, results = [String](), changes = [Bool]()
+        do {
+            try await QScreenLiveReader.scan(language: "en", every: .zero, frame: {
+                guard index < inputs.count else { throw CancellationError() }
+                stream.accept(.complete, inputs[index])
+                index += 1
+                guard let image = try await iterator.next() else { throw QError("Missing padded frame.") }
+                return image
+            }, receive: { _, text, changed in
+                results.append(text)
+                changes.append(changed)
+            })
+        } catch is CancellationError {}
+        stream.delivery.continuation.finish()
+        try check(changes == [true, true] && results.count == 2 &&
+                  results[0].contains("2486") && results[1].contains("7352"),
+                  "ignore row padding while retaining actual subtitle changes")
     }
 
     @MainActor static func translation(_ root: URL) async throws {
@@ -434,7 +503,7 @@ import UniformTypeIdentifiers
         if #available(macOS 26.0, *), try await request.availability() == .installed {
             let session = TranslationSession(installedSource: request.from!, target: request.to)
             guard !session.canRequestDownloads, await session.isReady else {
-                print("Skipping translation because an offline session is unavailable.")
+                print("SKIP check · No offline translation session available.")
                 return
             }
             try check(try await auto.availability() == .installed, "automatic English language identification")
@@ -476,6 +545,6 @@ import UniformTypeIdentifiers
             return
         }
         #endif
-        print("Skipping live translation. No installed English/German pair or offline-only session API.")
+        print("SKIP check · Local translation requires an installed English/German pair and the offline session API.")
     }
 }

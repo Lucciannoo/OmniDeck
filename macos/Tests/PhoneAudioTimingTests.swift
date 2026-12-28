@@ -155,6 +155,17 @@ struct PhoneAudioTimingTests {
         let end = (input + 48_000) / 960 * 960
         let recent = try BridgePCM.stereo(stereo(end - 3_840, 3_840))
         precondition(burst == recent)
+        // Continue across many compactions with partial audio in flight.
+        input += 48_000
+        sent = end
+        for _ in 0..<90 {
+            let packet = try packets.append(stereo(input, 1_003))
+            input += 1_003
+            let complete = (input - sent) / 960 * 960
+            let expected = try BridgePCM.stereo(stereo(sent, complete))
+            precondition(packet == expected)
+            sent += complete
+        }
     }
 
     /// Simulates Core Media callbacks without creating a stream or opening

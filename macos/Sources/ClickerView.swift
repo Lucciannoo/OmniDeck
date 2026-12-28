@@ -26,10 +26,10 @@ struct AutoClickerView: View {
     private var validation: String? {
         if rate == nil {
             return unit == .second
-                ? "Enter a whole number from 1 to 30 clicks per second."
-                : "Enter a whole number from 1 to 1,800 clicks per minute."
+                ? String(localized: "Enter a whole number from 1 to 30 clicks per second.")
+                : String(localized: "Enter a whole number from 1 to 1,800 clicks per minute.")
         }
-        if limited && limit == nil { return "Enter a positive whole number of clicks." }
+        if limited && limit == nil { return String(localized: "Enter a positive whole number of clicks.") }
         return nil
     }
 
@@ -82,11 +82,11 @@ struct AutoClickerView: View {
                     TextField("100", text: $count)
                         .accessibilityLabel("Click limit")
                         .frame(width: 88).disabled(!limited)
-                    Text(limit == 1 ? "click" : "clicks").foregroundStyle(.secondary)
+                    Text(QLanguage.label(limit == 1 ? "click" : "clicks")).foregroundStyle(MacInk.hint)
                 }
                 if let validation {
                     Label(validation, systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.orange)
+                        .font(.callout).foregroundStyle(MacInk.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

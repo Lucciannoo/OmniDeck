@@ -1,20 +1,39 @@
-pub const INPUT: &[&str] = &[
-    "mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "mpg", "mpeg", "ts", "mts", "m2ts", "3gp",
-    "flv", "ogv", "vob", "mxf", "gif", "mp3", "wav", "flac", "m4a", "aac", "opus", "ogg", "aiff",
-    "aif", "wma", "ac3", "caf", "mp2", "oga", "amr", "ape", "alac", "mka", "png", "jpg", "jpeg",
-    "webp", "bmp", "tiff", "tif", "ico", "avif", "tga", "ppm", "pgm", "pbm", "jfif", "jpe", "apng",
-    "srt", "vtt", "ass", "ssa",
-];
-pub(crate) const VIDEO: &[&str] = &[
-    "mp4", "mkv", "mov", "webm", "avi", "m4v", "ts", "flv", "ogv", "gif",
-];
-pub(crate) const AUDIO: &[&str] = &[
-    "mp3", "wav", "flac", "m4a", "aac", "opus", "ogg", "aiff", "wma", "ac3", "caf",
-];
-pub(crate) const IMAGE: &[&str] = &[
-    "png", "jpg", "webp", "bmp", "tiff", "ico", "avif", "tga", "ppm", "pdf",
-];
-const SUBS: &[&str] = &["srt", "vtt", "ass"];
+include!(concat!(env!("OUT_DIR"), "/converter.rs"));
+
+/// Output options for the desktop converter. Video can contain audio, images
+/// and subtitles. Preserve the existing all-formats default before selection.
+pub fn formats(ext: &str) -> &'static str {
+    if IMAGE_INPUT.contains(&ext) {
+        IMAGE_CHOICES
+    } else if AUDIO_INPUT.contains(&ext) {
+        AUDIO_CHOICES
+    } else if SUBS_INPUT.contains(&ext) {
+        SUBS_CHOICES
+    } else {
+        ALL_CHOICES
+    }
+}
+
+/// Video inputs support every group. The remaining output groups are
+/// disjoint (checked in build.rs), so a batch can narrow at most once.
+pub fn shared_formats(files: &[PathBuf]) -> &'static str {
+    let mut common = ALL_CHOICES;
+    for path in files {
+        let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        let allowed = formats(&ext);
+        if allowed == ALL_CHOICES {
+            continue;
+        }
+        if common != ALL_CHOICES && common != allowed {
+            return "";
+        }
+        common = allowed;
+    }
+    common
+}
+
+#[cfg(target_os = "macos")]
+use crate::engine::mac_media;
 use crate::engine::{Job, Result, err, run, tool};
 use std::{
     fs,
@@ -33,38 +52,6 @@ fn has_avif() -> bool {
         .args(["-hide_banner", "-h", "muxer=avif"])
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Muxer avif"))
-}
-
-// Homebrew distributes FFmpeg with several different codec selections.
-// Prefer the existing QUANT encoders when they are present.
-#[cfg(target_os = "macos")]
-fn has_encoder(name: &str) -> bool {
-    static ENCODERS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ENCODERS.get_or_init(|| {
-        crate::engine::hidden(Command::new(tool("ffmpeg.exe")))
-            .args(["-hide_banner", "-encoders"])
-            .output()
-            .map(|v| String::from_utf8_lossy(&v.stdout).into_owned())
-            .unwrap_or_default()
-    }).lines().any(|line| line.split_whitespace().nth(1) == Some(name))
-}
-
-#[cfg(target_os = "macos")]
-fn needs_imageio(src: &Path, dir: &Path, cancel: &AtomicBool) -> Result<bool> {
-    if !has_encoder("libsvtav1") {
-        return Ok(true);
-    }
-    // Rust's enabled image codecs cannot read every valid Mega input.
-    // Probe the same stream FFmpeg maps, including PPM and TIFF sources.
-    let size = match image::image_dimensions(src) {
-        Ok(dims) => Some(dims),
-        Err(_) => crate::engine::video_fields(src, dir, cancel, "v:0", "stream=width,height")?
-            .and_then(|s| {
-                let (w, h) = s.trim().split_once(',')?;
-                Some((w.parse().ok()?, h.parse().ok()?))
-            }),
-    };
-    Ok(size.is_some_and(|(w, h)| w.saturating_mul(h) < 16))
 }
 
 pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result<PathBuf> {
@@ -86,6 +73,12 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
     {
         return Err("Neplatný formát.".into());
     }
+    #[cfg(target_os = "macos")]
+    let decoded = (suffix == "avif")
+        .then(|| mac_media::decode_avif(src, dir, cancel))
+        .transpose()?;
+    #[cfg(target_os = "macos")]
+    let src = decoded.as_deref().unwrap_or(src);
     let dest = dir.join(format!("{stem} - QUANT.{ext}"));
     let mut c = Command::new(tool("ffmpeg.exe"));
     #[cfg(target_os = "macos")]
@@ -100,25 +93,16 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
         "file,pipe",
         "-threads",
         "4",
-        "-i",
     ])
+    .args(crate::engine::media_input_options(src))
+    .arg("-i")
     .arg(src);
-    c.args([
-        "-map_metadata",
-        "-1",
-        "-map_chapters",
-        "-1",
-        "-threads",
-        "4",
-    ]);
+    c.args(crate::engine::OMIT_SOURCE_TAGS).args(["-threads", "4"]);
     let rate = ["96k", "192k", "256k"][q];
     if SUBS.contains(&ext) {
-        let codec = match ext {
-            "srt" => "srt",
-            "vtt" => "webvtt",
-            _ => "ass",
-        };
-        c.args(["-map", "0:s:0", "-c:s", codec]);
+        // SRT, WebVTT and ASS select the first text subtitle automatically.
+        // An explicit map or subtitle encoder can pick a bitmap track instead.
+        c.args(["-vn", "-an"]);
     } else if AUDIO.contains(&ext) {
         let codec = match ext {
             "mp3" => "libmp3lame",
@@ -127,7 +111,7 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
             "m4a" | "aac" => "aac",
             "opus" => "libopus",
             #[cfg(target_os = "macos")]
-            "ogg" if !has_encoder("libvorbis") => "vorbis",
+            "ogg" if !mac_media::has_encoder("libvorbis") => "vorbis",
             "ogg" => "libvorbis",
             "aiff" => "pcm_s16be",
             "wma" => "wmav2",
@@ -155,20 +139,12 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
                 c.args(["-vf","scale=256:256:force_original_aspect_ratio=decrease,format=rgba,pad=256:256:(ow-iw)/2:(oh-ih)/2:color=black@0","-c:v","png","-f","ico"]);
             }
             #[cfg(target_os = "macos")]
-            "avif" if !has_encoder("libaom-av1") && needs_imageio(src, dir, cancel)? => {
-                // SVT-AV1 cannot allocate a packet for some tiny images.
-                // Use macOS ImageIO via sips, preserving the visible size.
-                let frame = dir.join("frame.png");
-                c.args(["-c:v", "png", "-pix_fmt", "rgba", "-update", "1"]).arg(&frame);
-                run(c, dir, cancel)?;
-                let mut encode = Command::new("/usr/bin/sips");
-                encode.args(["-s", "format", "avif", "-s", "formatOptions", ["55", "82", "95"][q]])
-                    .arg(&frame).arg("--out").arg(&dest);
-                run(encode, dir, cancel)?;
+            "avif" if mac_media::needs_imageio(src) => {
+                mac_media::imageio_avif(c, dir, &dest, q, cancel)?;
                 return Ok(dest);
             }
             #[cfg(target_os = "macos")]
-            "avif" if !has_encoder("libaom-av1") => {
+            "avif" if !mac_media::has_encoder("libaom-av1") => {
                 c.args([
                     "-c:v", "libsvtav1", "-pix_fmt", "yuv420p",
                     "-preset", "8", "-crf", ["38", "26", "15"][q],
@@ -208,19 +184,16 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
                 ]);
             }
             #[cfg(target_os = "macos")]
-            "webp" if !has_encoder("libwebp") => {
-                // FFmpeg can decode more inputs than image. Transfer its
-                // first frame through a lossless RGBA PNG to retain alpha.
-                let frame = dir.join("frame.png");
-                c.args(["-c:v", "png", "-pix_fmt", "rgba", "-update", "1"]).arg(&frame);
-                run(c, dir, cancel)?;
-                let pixels = crate::pictures::read(&frame, |size, _, _| size * 3.)?;
-                crate::engine::check(cancel)?;
-                crate::pictures::save(pixels, &dest, ext)?;
+            "webp" if !mac_media::has_encoder("libwebp") => {
+                mac_media::lossless_webp(c, dir, &dest, cancel)?;
                 return Ok(dest);
             }
             "webp" => {
                 c.args(["-c:v", "libwebp", "-quality", ["55", "82", "95"][q]]);
+                // A percent pattern in the destination can select a numbered
+                // image sequence. This job always writes one literal file.
+                #[cfg(target_os = "macos")]
+                c.args(["-f", "image2", "-update", "1"]);
             }
             _ => {
                 c.args(["-f", "image2", "-update", "1"]);
@@ -228,7 +201,9 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
         }
     } else if ext == "gif" {
         let (fps, width) = [(10, 480), (15, 720), (20, 960)][q];
-        c.args(["-map","0:V:0","-an","-vf",&format!("fps={fps},scale='min(iw,{width})':-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1"),"-loop","0"]);
+        let scale = crate::engine::gif_scale(width);
+        let vf = format!("fps={fps},{scale},split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1");
+        c.args(["-map", "0:V:0", "-an", "-vf", &vf, "-loop", "0"]);
     } else {
         let pad = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
         #[cfg(target_os = "macos")]
@@ -236,8 +211,8 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
         // MPEG-TS cannot signal a long final held frame. Repeat it through
         // its original end time while leaving constant-rate inputs alone.
         #[cfg(target_os = "macos")]
-        let pad = if ext == "ts" && crate::engine::variable_rate(src, dir, cancel)? {
-            cfr = format!("{},{pad}", crate::extras::SOURCE_FPS);
+        let pad = if ext == "ts" && mac_media::variable_rate(src, dir, cancel)? {
+            cfr = format!("{},{pad}", crate::extras::source_fps(1));
             cfr.as_str()
         } else {
             pad
@@ -270,7 +245,7 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
                 ]);
             }
             #[cfg(target_os = "macos")]
-            "ogv" if !has_encoder("libtheora") || !has_encoder("libvorbis") => {
+            "ogv" if !mac_media::has_encoder("libtheora") || !mac_media::has_encoder("libvorbis") => {
                 // VP8 and Opus both have standard Ogg stream mappings.
                 c.args([
                     "-c:v", "libvpx", "-crf", ["30", "18", "8"][q],
@@ -313,7 +288,7 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
                 ]);
                 #[cfg(target_os = "macos")]
                 if matches!(ext, "mp4" | "mov" | "m4v" | "flv") {
-                    crate::engine::preserve_vfr(&mut c, src, dir, cancel)?;
+                    mac_media::preserve_vfr(&mut c, src, dir, cancel)?;
                 }
                 if matches!(ext, "mp4" | "mov" | "m4v") {
                     c.args(["-movflags", "+faststart"]);
@@ -447,6 +422,37 @@ fn combined_pdf_page_order_and_no_overwrite() {
 mod tests {
     use super::*;
     use crate::engine::{hidden, process};
+    #[test]
+    fn converter_choices_match_the_engine() {
+        let all: Vec<_> = [VIDEO, AUDIO, IMAGE, SUBS].concat();
+        for ext in INPUT {
+            let expected = if IMAGE_INPUT.contains(ext) {
+                IMAGE
+            } else if AUDIO_INPUT.contains(ext) {
+                AUDIO
+            } else if SUBS_INPUT.contains(ext) {
+                SUBS
+            } else {
+                &all[..]
+            };
+            assert_eq!(formats(ext).split_whitespace().collect::<Vec<_>>(), expected);
+            for other in INPUT {
+                let pair = [PathBuf::from(format!("a.{}", ext.to_ascii_uppercase())),
+                            PathBuf::from(format!("b.{other}"))];
+                let expected_pair: Vec<_> = expected.iter().copied()
+                    .filter(|f| formats(other).split_whitespace().any(|o| o == *f))
+                    .collect();
+                assert_eq!(shared_formats(&pair).split_whitespace().collect::<Vec<_>>(),
+                           expected_pair, "{ext} with {other}");
+            }
+        }
+        assert_eq!(shared_formats(&[]), formats(""));
+        assert_eq!(formats(""), formats("mp4"));
+        assert_eq!(formats("jpeg"), formats("png"));
+        assert_eq!(formats("aif"), formats("flac"));
+        assert_eq!(formats("ssa"), formats("srt"));
+    }
+
     #[test]
     fn the_library_shows_every_converted_file() {
         use crate::engine::{library, open_picture};

@@ -83,7 +83,11 @@ private final class FixturePanel: NSPanel {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
 
+        // A sleeping window server can return a single frame and never
+        // deliver a redraw. Do not wake the display or report a motion pass.
+        let active = CGDisplayIsActive(CGMainDisplayID()) != 0
         if let argument = ProcessInfo.processInfo.environment["QUANT_MOTION_SECONDS"] {
+            guard active else { print("SKIP suite · Motion tests need an awake display."); return }
             guard let seconds = Int(argument), (4...30).contains(seconds) else {
                 throw QError("Choose 4 to 30 seconds per recording.")
             }
@@ -123,6 +127,12 @@ private final class FixturePanel: NSPanel {
 
         try await show(5, moving: false)
         let filter = try await window.ownedFilter()
+        try await liveWindow(window, filter, label, active: active)
+        guard active else {
+            print("SKIP check · Live redraw, recording and replay require an awake display.")
+            return
+        }
+        try await show(3, moving: false)
         var settings = CaptureSettings()
         settings.window = true
         settings.audio = .none
@@ -132,8 +142,8 @@ private final class FixturePanel: NSPanel {
         let config = try settings.configuration(for: filter, replay: false)
         config.ignoreGlobalClipSingleWindow = true
         precondition(!config.captureMicrophone && !config.capturesAudio)
-        for mode in ["static", "moving"] {
-            let file = CaptureRecording(destination: root.appendingPathComponent(mode + ".mp4"))
+        for mode in ["static", "moving", "held"] {
+            let file = try CaptureRecording(destination: root.appendingPathComponent(mode + ".mp4"))
             let handler = WindowRecordingDelegate(file)
             let stream = SCStream(filter: filter, configuration: config, delegate: handler)
             let record = SCRecordingOutput(configuration: file.configuration, delegate: handler)
@@ -142,12 +152,18 @@ private final class FixturePanel: NSPanel {
             defer { withExtendedLifetime((handler, stream, record)) {} }
             let start = CMClockGetTime(CMClockGetHostTimeClock())
             file.markStarted(at: start)
-            try await show(41, moving: mode == "moving")
+            if mode == "held" {
+                try await show(15, moving: false)
+                try await show(7, moving: true)
+                try await show(23, moving: false)
+            } else {
+                try await show(41, moving: mode == "moving")
+            }
             let stop = CMClockGetTime(CMClockGetHostTimeClock())
             file.markStopped(at: stop)
             try await stream.stopCapture()
             guard let url = try await file.finalize(started: true) else { throw QError("No recording was finalized.") }
-            if let warning = file.warning { throw QError(warning) }
+            if let warning = file.warning { throw QError(verbatim: warning) }
             try await verify(url, minimum: (stop - start).seconds - 0.16)
 
             if mode == "static" {
@@ -188,14 +204,49 @@ private final class FixturePanel: NSPanel {
         }
     }
 
+    private static func liveWindow(_ window: FixturePanel, _ filter: SCContentFilter,
+                                   _ label: NSTextField, active: Bool) async throws {
+        let reader = try QScreenLiveReader(window: filter)
+        precondition(reader.filter === filter && reader.region == nil && !reader.config.showsCursor)
+        precondition(!reader.config.capturesAudio && !reader.config.captureMicrophone)
+        reader.config.ignoreGlobalClipSingleWindow = true // This fixture is entirely offscreen.
+        var readings = [String]()
+        let task = Task {
+            try await reader.read(language: "en-US") { _, text, changed in
+                if changed { readings.append(text) }
+            }
+        }
+        let initial = label.stringValue
+        defer { task.cancel(); label.stringValue = initial }
+        let markers = active ? ["103", "725"] : ["103"]
+        for marker in markers {
+            try window.requireIsolation()
+            label.stringValue = "QUANT CHECK " + marker
+            label.needsDisplay = true
+            window.contentView?.needsDisplay = true
+            window.displayIfNeeded()
+            CATransaction.flush()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while readings.last?.contains(marker) != true && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard readings.last?.contains(marker) == true else { throw QError("Missing live window text \(marker).") }
+        }
+        task.cancel()
+        do { try await task.value } catch is CancellationError {}
+        print("Own window live OCR passed · recognized markers \(markers.count), cancelled stream.")
+    }
+
     static func verify(_ url: URL, minimum: Double) async throws {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration)
         guard try await asset.loadTracks(withMediaType: .audio).isEmpty,
               let track = try await asset.loadTracks(withMediaType: .video).first,
-              let last = track.makeSampleCursor(presentationTimeStamp: duration),
-              (last.presentationTimeStamp + last.currentSampleDuration).seconds >= minimum else {
-            throw QError("Unexpected track timing or audio in " + url.lastPathComponent)
+              let last = track.makeSampleCursorAtLastSampleInDecodeOrder(),
+              let edit = try await track.load(.segments).last(where: { !$0.isEmpty })?.timeMapping,
+              duration.seconds >= minimum,
+              (last.presentationTimeStamp + last.currentSampleDuration - edit.source.start + edit.target.start).seconds >= minimum else {
+            throw QError(verbatim: "Unexpected track timing or audio in " + url.lastPathComponent)
         }
         let decoder = AVAssetImageGenerator(asset: asset)
         decoder.maximumSize = CGSize(width: 320, height: 160)
@@ -261,7 +312,7 @@ extension WindowCaptureTests {
                 precondition(!config.captureMicrophone && !config.capturesAudio)
                 let name = (replay ? "replay" : "record") + "-\(fps)"
                 let destination = root.appendingPathComponent(name + ".mp4")
-                let file = CaptureRecording(destination: destination)
+                let file = try CaptureRecording(destination: destination)
                 let handler = WindowRecordingDelegate(file)
                 let stream = SCStream(filter: filter, configuration: config, delegate: handler)
                 let record = SCRecordingOutput(configuration: file.configuration, delegate: handler)
