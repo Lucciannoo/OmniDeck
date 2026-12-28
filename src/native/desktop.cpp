@@ -968,6 +968,8 @@ extern "C" int vx_open(const Params* p, Desktop** result, unsigned* w, unsigned*
         *w = d->width; *h = d->height; *codec = d->codec | (d->full ? 0x100 : 0); *result = d.release(); return 0;
     } catch (int e) { return e; } catch (winrt::hresult_error const& e) { return int32_t(e.code()); } catch (...) { return -1; }
 }
+// Tests act as if Windows had just ended the duplication.
+extern "C" void vx_lose(Desktop* d) noexcept { d->released = DXGI_ERROR_ACCESS_LOST; }
 // 1 when a frame was submitted, 0 when the source is unchanged. Flags: bit 0
 // forces a keyframe, bit 1 repeats an unchanged source for a constant rate.
 // 2 when the monitor had to be opened again, with nothing submitted yet.

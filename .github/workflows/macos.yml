@@ -20,12 +20,12 @@ concurrency:
 
 jobs:
   build:
-    name: macOS 15 · ${{ matrix.arch }}
+    name: ${{ matrix.runner }} · ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
@@ -84,6 +84,12 @@ jobs:
           "$app/Contents/MacOS/QUANT" --check-package
           "$app/Contents/Resources/tools/quant-mac-engine" --version
           /usr/bin/python3 macos/package.py "$app" dist/macos/QUANT.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QUANT-macOS-${{ matrix.arch }}
+          path: dist/macos/QUANT.zip
+          if-no-files-found: error
 
       - name: Exercise local tools, launch and phone pages
         run: |

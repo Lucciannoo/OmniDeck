@@ -16,10 +16,9 @@ pub struct Panel {
     pub updated: bool,
 }
 /// What changed in this version, shown once after the update.
-const NEWS: [(&str, &str); 3] = [
-    ("V Oblíbených si vytvoř složky a pravým tlačítkem do nich zařaď nástroje.", "Create folders in Favorites and right-click tools to organize them."),
-    ("Spoj obrázky do PDF nebo ve Snímku z videa zakryj část záznamu.", "Combine images into a PDF or cover part of a recording in Video frame."),
-    ("Mapa disku umí zobrazit velikost na disku. V nastavení můžeš změnit chování křížku a hustotu skla.", "Disk map can show allocated space. Settings let you change the close button and glass tint."),
+const NEWS: [(&str, &str); 2] = [
+    ("Klipy a nahrávání pokračují, i když hra přepne do celé obrazovky nebo z ní.", "Clips and recordings keep going when a game enters or leaves fullscreen."),
+    ("QUANT je nově i pro Mac jako alfa. Najdeš ho na GitHubu.", "QUANT is now on the Mac too, as an alpha. Get it on GitHub."),
 ];
 fn version(s: &str) -> Option<[u32; 3]> {
     let v = s.strip_prefix('v').unwrap_or(s);

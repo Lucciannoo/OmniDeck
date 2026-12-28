@@ -1,4 +1,4 @@
-# QUANT 1.25.0
+# QUANT 1.26.0
 
 QUANT je sada 103 nástrojů pro Windows x64. Spusť **QUANT.exe** vedle složky **tools**.
 
@@ -255,7 +255,7 @@ Pokud Windows při zamknutí nebo přepnutí relace dočasně odmítne přístup
 
 ## Vývoj
 
-Po klonování repozitáře a instalaci [QUANT 1.25.0](https://github.com/noqter/QUANT/releases/tag/v1.25.0) spusť v kořeni projektu následující příkazy. Skript převezme jen potřebné nástroje z instalace a ověří každý soubor podle **tools.sha256**. Máš-li přenosný ZIP, můžeš místo přepínače **-Installed** použít **-Archive** s cestou k ZIPu.
+Po klonování repozitáře a instalaci [QUANT 1.26.0](https://github.com/noqter/QUANT/releases/tag/v1.26.0) spusť v kořeni projektu následující příkazy. Skript převezme jen potřebné nástroje z instalace a ověří každý soubor podle **tools.sha256**. Máš-li přenosný ZIP, můžeš místo přepínače **-Installed** použít **-Archive** s cestou k ZIPu.
 
 ```powershell
 .\restore-tools.ps1 -Installed

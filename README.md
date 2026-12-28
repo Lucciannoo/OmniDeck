@@ -1,5 +1,5 @@
 <h1 align="center">QUANT</h1>
-<p align="center">Record game clips, translate chat and connect your phone.<br><b>103 tools in one Windows app.</b><br>Linux beta available. <a href="docs/macos.md">Independent macOS Alpha</a>.</p>
+<p align="center">Record game clips, translate chat and connect your phone.<br><b>103 tools in one Windows app.</b><br><a href="#linux-beta">Linux beta</a> and <a href="#macos-alpha">macOS alpha</a> available.</p>
 
 <p align="center">
   <a href="https://github.com/noqter/QUANT/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/noqter/QUANT?style=flat-square&amp;label=Release&amp;labelColor=19191d&amp;color=60e5a0"></a>
@@ -107,9 +107,15 @@ cargo build --release --bin quant-linux
 
 See the [Linux guide](docs/linux.md) for the AppImage, the system packages each tool needs and the limits on GNOME and KDE.
 
-## macOS (independent alpha)
+## macOS (alpha)
 
-This source tree includes a SwiftUI app for Apple silicon, using the original QUANT catalog, icons and Rust processing engine. It targets macOS 15 or newer. Some tools have a narrower scope on the Mac. See the [build guide, platform differences and test instructions](docs/macos.md).
+A native SwiftUI app for macOS 15 or newer, made by [@PhilippMeletzky](https://github.com/PhilippMeletzky). It uses the same tools, icons and Rust engine. Some tools do less than on Windows.
+
+1. Download [QUANT for Apple silicon](https://github.com/noqter/QUANT/releases/latest/download/QUANT-macOS-arm64.zip) or [for Intel](https://github.com/noqter/QUANT/releases/latest/download/QUANT-macOS-x86_64.zip), unzip it and move QUANT to Applications.
+2. The app is not notarized by Apple, so macOS blocks the first start. Open **System Settings → Privacy & Security** and choose **Open Anyway**.
+3. Video, download and phone tools need extra programs from [Homebrew](https://brew.sh): `brew install ffmpeg yt-dlp node`.
+
+See the [Mac guide](docs/macos.md) for permissions, limits and tests. To build it yourself:
 
 ```sh
 macos/build.sh
