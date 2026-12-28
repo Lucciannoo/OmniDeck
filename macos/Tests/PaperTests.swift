@@ -596,7 +596,25 @@ struct PaperTests {
         }
     }
 
+    static func unusedSlots() throws {
+        func table(_ body: String) -> Data {
+            let header = "%PDF-1.4\n1 0 obj\n<< \(body) >>\nendobj\n"
+            let xref = "xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000000 00000 n \n"
+            let end = "trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n\(header.utf8.count)\n%%EOF\n"
+            return Data((header + xref + end).utf8)
+        }
+        let input = table("")
+        let repaired = try PaperPDF.releaseUnusedSlots(input)
+        try check(input.count == repaired.count, "Changed PDF offsets")
+        try check(String(decoding: repaired, as: UTF8.self).contains("0000000002 65535 f \n0000000009 00000 n \n0000000000 00001 f "), "Invalid free list")
+        do {
+            _ = try PaperPDF.releaseUnusedSlots(table("/Pages 2 0 R"))
+            throw QError("A referenced page tree was discarded")
+        } catch PaperPDF.Problem.write {}
+    }
+
     static func main() async throws {
+        try unusedSlots()
         let fm = FileManager.default
         let args = CommandLine.arguments.dropFirst()
         let scratch = args.first(where: { $0 != "--ocr" }) ?? fm.currentDirectoryPath

@@ -16,22 +16,40 @@ struct QColorGradientPreview: View {
     let start: QColorRGB
     let end: QColorRGB
     let angle: Double
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
-        Canvas { context, size in
-            let components = [start.red, start.green, start.blue, 255,
-                              end.red, end.green, end.blue, 255].map { CGFloat($0) / 255 }
-            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let gradient = CGGradient(colorSpace: space, colorComponents: components,
-                                            locations: nil, count: 2) else { return }
-            let line = QColorRGB.endpoints(angle: angle, size: size)
-            context.withCGContext { graphics in
-                graphics.drawLinearGradient(gradient,
-                    start: CGPoint(x: line.start.x * size.width, y: line.start.y * size.height),
-                    end: CGPoint(x: line.end.x * size.width, y: line.end.y * size.height),
-                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        GeometryReader { proxy in
+            if let image = bitmap(proxy.size) {
+                Image(decorative: image, scale: scale)
+                    .resizable()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
             }
         }
+    }
+
+    // Canvas can require Metal even for a Core Graphics draw pass. Render
+    // directly into sRGB memory so the preview also works on virtual Macs.
+    private func bitmap(_ size: CGSize) -> CGImage? {
+        guard size.width > 0, size.height > 0, scale > 0 else { return nil }
+        let pixelScale = min(scale, 4096 / max(size.width, size.height))
+        let width = max(1, Int((size.width * pixelScale).rounded()))
+        let height = max(1, Int((size.height * pixelScale).rounded()))
+        let components = [start.red, start.green, start.blue, 255,
+                          end.red, end.green, end.blue, 255].map { CGFloat($0) / 255 }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let gradient = CGGradient(colorSpace: space, colorComponents: components,
+                                        locations: nil, count: 2),
+              let graphics = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                       bytesPerRow: 0, space: space,
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let line = QColorRGB.endpoints(angle: angle, size: size)
+        func point(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: p.x * CGFloat(width), y: (1 - p.y) * CGFloat(height))
+        }
+        graphics.drawLinearGradient(gradient, start: point(line.start), end: point(line.end),
+                                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        return graphics.makeImage()
     }
 }
 

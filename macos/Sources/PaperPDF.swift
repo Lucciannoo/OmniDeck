@@ -90,6 +90,55 @@ enum PaperPDF {
         return data.range(of: marker, in: start.upperBound..<end.lowerBound) != nil
     }
 
+    // Quartz on macOS 15 can reserve numbers for font objects it never
+    // writes. Only repair an unused slot in a single, classic Quartz table.
+    // Do not touch streams, referenced objects or incremental revisions.
+    static func releaseUnusedSlots(_ input: Data) throws -> Data {
+        guard let start = input.range(of: Data("\nxref\n".utf8), options: .backwards),
+              let end = input.range(of: Data("\ntrailer".utf8), options: .backwards),
+              start.upperBound < end.lowerBound,
+              let table = String(data: input[start.upperBound..<end.lowerBound], encoding: .ascii),
+              let trailer = String(data: input[end.lowerBound...], encoding: .isoLatin1),
+              !trailer.contains("/Prev"), !trailer.contains("/XRefStm"),
+              trailer.contains("startxref\n\(start.lowerBound + 1)\n") else { throw Problem.write }
+        var rows = table.components(separatedBy: "\n")
+        guard rows.count >= 3, rows[0].trimmingCharacters(in: .whitespaces) == "0 \(rows.count - 1)",
+              rows[1].hasPrefix("0000000000 65535 f") else { throw Problem.write }
+        var head = 0
+        var unused = 0
+        let empty = "0000000000 00000 n"
+        let body = input[..<start.lowerBound]
+        for index in 2..<rows.count where rows[index].hasPrefix(empty) {
+            try Task.checkCancellation()
+            unused += 1
+            guard unused <= 64 else { throw Problem.write }
+            let number = index - 1
+            // Check both the body and trailer. A live reference must never
+            // be silently discarded, even when PDFKit can open the result.
+            let token = Data("\(number) 0 ".utf8)
+            var offset = 0
+            while let hit = body.range(of: token, in: offset..<body.endIndex) {
+                if hit.lowerBound == 0 || !(48...57).contains(body[hit.lowerBound - 1]) {
+                    let tail = body[hit.upperBound...]
+                    if tail.first == 82 || tail.starts(with: "obj".utf8) { throw Problem.write }
+                }
+                offset = hit.upperBound
+            }
+            guard trailer.range(of: "(?<![0-9])\(number)\\s+0\\s+R", options: .regularExpression) == nil else {
+                throw Problem.write
+            }
+            rows[index] = String(format: "%010d 00001 f", head) + String(rows[index].dropFirst(empty.count))
+            head = number
+        }
+        guard head > 0 else { throw Problem.write }
+        rows[1] = String(format: "%010d", head) + String(rows[1].dropFirst(10))
+        let replacement = Data(rows.joined(separator: "\n").utf8)
+        guard replacement.count == end.lowerBound - start.upperBound else { throw Problem.write }
+        var output = input
+        output.replaceSubrange(start.upperBound..<end.lowerBound, with: replacement)
+        return output
+    }
+
     /// All writes stay in the private job directory. Reopen a defective
     /// draft once so Quartz can rebuild its references. Reapplying filters
     /// would compress images a second time or render widgets again.
@@ -103,15 +152,7 @@ enum PaperPDF {
             let reopened = try open(draft)
             guard reopened.pageCount == pdf.pageCount, reopened.write(to: url) else { throw Problem.write }
             if try needsReindexing(url) {
-                // Materialize the pages from the first draft before writing
-                // through a data provider. Never publish a broken xref table.
-                guard let copy = PDFDocument(data: try Data(contentsOf: draft)),
-                      copy.pageCount == pdf.pageCount else { throw Problem.write }
-                for index in 0..<copy.pageCount {
-                    try Task.checkCancellation()
-                    guard copy.page(at: index) != nil else { throw Problem.write }
-                }
-                guard let bytes = copy.dataRepresentation() else { throw Problem.write }
+                let bytes = try releaseUnusedSlots(Data(contentsOf: url))
                 try bytes.write(to: url, options: .atomic)
                 guard try !needsReindexing(url) else { throw Problem.write }
             }
