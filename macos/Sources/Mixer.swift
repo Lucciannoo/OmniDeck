@@ -286,10 +286,15 @@ private struct MixerCoreAudio: MixerHardware {
     func register(_ device: AudioObjectID, callback: @escaping AudioDeviceIOBlock) throws -> MixerIO {
         var handle: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&handle, device, nil, callback)
-        guard status == noErr, let proc = handle else { throw AudioHardwareError(status) }
+        // The macOS 15 Swift overlay may lack AudioHardwareError.init(OSStatus).
+        guard status == noErr, let proc = handle else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
         return MixerIO(start: {
             let result = AudioDeviceStart(device, proc)
-            guard result == noErr else { throw AudioHardwareError(result) }
+            guard result == noErr else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(result))
+            }
         }, stop: { AudioDeviceStop(device, proc) }, destroy: { AudioDeviceDestroyIOProcID(device, proc) })
     }
 }

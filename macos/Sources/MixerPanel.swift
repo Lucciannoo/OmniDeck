@@ -154,7 +154,8 @@ struct MixerPanel: View {
         } catch {
             guard !Task.isCancelled else { return }
             if command == .scan { reset() }
-            notice = error is AudioHardwareError
+            let audioFailure = error is AudioHardwareError || (error as NSError).domain == NSOSStatusErrorDomain
+            notice = audioFailure
                 ? String(localized: "Core Audio could not open this mix. Check the output and QUANT’s system audio recording permission. \(error.localizedDescription)")
                 : error.localizedDescription
         }
