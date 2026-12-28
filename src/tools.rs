@@ -11,7 +11,7 @@ const URL_CHARS: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMER
     .remove(39);
 use base64::{Engine, engine::general_purpose::STANDARD};
 use layout::*;
-use quant::mega::shared_formats;
+use quant::mega::{formats, shared_formats};
 use rand::{Rng, rngs::OsRng, seq::SliceRandom};
 #[derive(Default)]
 pub struct Form {
