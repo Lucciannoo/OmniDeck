@@ -29,6 +29,8 @@ jobs:
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
+    # Private copies pay for Mac minutes.
+    if: ${{ !github.event.repository.private }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:

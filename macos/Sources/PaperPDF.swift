@@ -115,12 +115,16 @@ enum PaperPDF {
             let number = index - 1
             // Check both the body and trailer. A live reference must never
             // be silently discarded, even when PDFKit can open the result.
+            // The exception is accessibility lookup tables, which Quartz on
+            // macOS 15 and 26 announces but omits. A freed slot reads as null.
             let token = Data("\(number) 0 ".utf8)
             var offset = 0
             while let hit = body.range(of: token, in: offset..<body.endIndex) {
                 if hit.lowerBound == 0 || !(48...57).contains(body[hit.lowerBound - 1]) {
                     let tail = body[hit.upperBound...]
-                    if tail.first == 82 || tail.starts(with: "obj".utf8) { throw Problem.write }
+                    let before = body[..<hit.lowerBound].suffix(16)
+                    let lookup = ["/ParentTree ", "/IDTree "].contains { before.suffix($0.utf8.count).elementsEqual($0.utf8) }
+                    if tail.first == 82 && !lookup || tail.starts(with: "obj".utf8) { throw Problem.write }
                 }
                 offset = hit.upperBound
             }

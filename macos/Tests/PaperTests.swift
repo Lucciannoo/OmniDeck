@@ -372,7 +372,10 @@ struct PaperTests {
         else { throw QError(verbatim: "Could not compress embedded font fixture") }
         let output = stage.appendingPathComponent(id.uuidString).appendingPathComponent("result.pdf")
         try checkReferences(output)
-        try check(PDFDocument(url: output)?.page(at: 0)?.string == "L", "Compressed font text changed")
+        // A page does not keep its document alive.
+        let compressed = PDFDocument(url: output)
+        let text = compressed?.page(at: 0)?.string
+        try check(text == "L", "Compressed font text changed: \(text ?? "none")")
         try check(try Data(contentsOf: letter) == bytes, "Embedded font input changed")
     }
 
@@ -607,6 +610,10 @@ struct PaperTests {
         let repaired = try PaperPDF.releaseUnusedSlots(input)
         try check(input.count == repaired.count, "Changed PDF offsets")
         try check(String(decoding: repaired, as: UTF8.self).contains("0000000002 65535 f \n0000000009 00000 n \n0000000000 00001 f "), "Invalid free list")
+        for name in ["ParentTree", "IDTree"] {
+            let tree = try PaperPDF.releaseUnusedSlots(table("/\(name) 2 0 R"))
+            try check(String(decoding: tree, as: UTF8.self).contains("0000000000 00001 f "), "Kept a missing \(name)")
+        }
         do {
             _ = try PaperPDF.releaseUnusedSlots(table("/Pages 2 0 R"))
             throw QError("A referenced page tree was discarded")

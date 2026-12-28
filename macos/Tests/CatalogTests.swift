@@ -243,11 +243,16 @@ import AppKit
         let header = controls.map(frame)
         precondition(!header.isEmpty && header.allSatisfy { $0.maxY <= viewport.minY }, "Scroll view overlaps header")
         let start = scroll.contentView.bounds.origin
-        scroll.contentView.scroll(to: CGPoint(x: start.x, y: start.y + viewport.height / 2))
+        // Lazy content can be shorter in a hidden window. Never scroll past it.
+        let room = (scroll.documentView?.frame.maxY ?? 0) - scroll.contentView.bounds.maxY
+        print("Header check: \(model.selected?.id ?? model.location.rawValue), room to scroll \(room)"); fflush(nil)
+        guard room > 1 else { return }
+        scroll.contentView.scroll(to: CGPoint(x: start.x, y: start.y + min(room, viewport.height / 2)))
         scroll.reflectScrolledClipView(scroll.contentView)
         await Task.yield()
         host.layoutSubtreeIfNeeded()
-        precondition(scroll.contentView.bounds.minY > start.y && frame(scroll.contentView) == viewport)
+        precondition(scroll.contentView.bounds.minY > start.y && frame(scroll.contentView) == viewport,
+                     "Scrolling failed: \(start) \(scroll.contentView.bounds) \(frame(scroll.contentView)) \(viewport)")
         precondition(controls.map(frame) == header && !window.isVisible, "Header moved while scrolling")
         if model.selected == nil && model.location == .tools && model.query.isEmpty {
             model.query = "o"
