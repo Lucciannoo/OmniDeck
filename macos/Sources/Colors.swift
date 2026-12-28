@@ -78,7 +78,7 @@ struct QColorRGB: Equatable, Sendable {
     // CSS angles run clockwise from the top. Project the box's corners onto the gradient axis.
     static func endpoints(angle: Double, size: CGSize) -> (start: CGPoint, end: CGPoint) {
         let radians = angle * .pi / 180
-        let dx = sin(radians), dy = -cos(radians)
+        let dx = CGFloat(sin(radians)), dy = CGFloat(-cos(radians))
         let length = abs(dx) * size.width + abs(dy) * size.height
         let x = dx * length / (2 * max(size.width, 1))
         let y = dy * length / (2 * max(size.height, 1))
