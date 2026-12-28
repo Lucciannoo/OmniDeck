@@ -11,6 +11,7 @@ const URL_CHARS: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMER
     .remove(39);
 use base64::{Engine, engine::general_purpose::STANDARD};
 use layout::*;
+use quant::mega::{formats, shared_formats};
 use rand::{Rng, rngs::OsRng, seq::SliceRandom};
 #[derive(Default)]
 pub struct Form {
@@ -243,28 +244,6 @@ fn combo(ui: &mut Ui, label: &str, v: &mut String, choices: &str) {
 }
 fn extension(file: &Path) -> String {
     file.extension().unwrap_or_default().to_string_lossy().to_lowercase()
-}
-/// What the converter offers for one kind of file.
-fn formats(ext: &str) -> &'static str {
-    let has = |s: &str| s.split_whitespace().any(|x| x == ext);
-    if has("png jpg jpeg webp bmp tiff tif ico avif tga ppm pgm pbm jfif jpe apng") {
-        "png jpg webp bmp tiff ico avif tga ppm pdf"
-    } else if has("mp3 wav flac m4a aac opus ogg aiff aif wma ac3 caf mp2 oga amr ape alac mka") {
-        "mp3 wav flac m4a aac opus ogg aiff wma ac3 caf"
-    } else if has("srt vtt ass ssa") {
-        "srt vtt ass"
-    } else {
-        "mp4 mkv mov webm avi m4v ts flv ogv gif mp3 wav flac m4a aac opus ogg aiff wma ac3 caf png jpg webp bmp tiff ico avif tga ppm pdf srt vtt ass"
-    }
-}
-/// Formats every selected file can be converted to. Empty when there is none.
-fn shared_formats(files: &[PathBuf]) -> String {
-    let first = files.first().map(|p| extension(p)).unwrap_or_default();
-    formats(&first)
-        .split(' ')
-        .filter(|f| files.iter().all(|p| formats(&extension(p)).split(' ').any(|x| x == *f)))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 /// Document actions that work for every selected file.
 fn shared_actions(files: &[PathBuf], en: bool) -> Vec<(String, String)> {
@@ -1911,7 +1890,7 @@ impl App {
         let original_option = option.clone();
         let original_quality = f.quality.clone();
         let actions = if id == "paper" { shared_actions(&f.files, en) } else { vec![] };
-        let fmts = if id == "mega" { shared_formats(&f.files) } else { String::new() };
+        let fmts = if id == "mega" { shared_formats(&f.files) } else { "" };
         let mixed = multi && actions.is_empty() && fmts.is_empty();
         if mixed {
             ui.colored_label(
@@ -1938,7 +1917,7 @@ impl App {
                 ui.hyperlink_to("Ghostscript", "https://www.ghostscript.com/releases/gsdnld.html");
             });
         } else if multi {
-            combo(ui, tr(en, "Formát", "Format"), option, &fmts);
+            combo(ui, tr(en, "Formát", "Format"), option, fmts);
             if f.quality.is_empty() {
                 f.quality = "normal".into()
             }
@@ -2204,6 +2183,40 @@ mod tests {
         cancel.store(true, SeqCst);
         assert_eq!(batch(list("a.png"), &cancel, run), (vec![], String::new()));
     }
+    // Exact cross-platform cases only. Locale-sensitive results stay in platform tests.
+    #[test]
+    fn shared_text_contract() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Vector {
+            name: String,
+            id: String,
+            mode: String,
+            input: String,
+            expected: Option<String>,
+        }
+        let json = include_str!("../tests/fixtures/text-transforms.json");
+        let cases: Vec<Vector> = serde_json::from_str(json).unwrap();
+        assert!(!cases.is_empty());
+        let mut names = std::collections::HashSet::new();
+        for v in cases {
+            assert!(
+                !v.name.is_empty() && names.insert(v.name.clone()),
+                "missing or duplicate fixture name: {}",
+                v.name
+            );
+            let mode = match (v.id.as_str(), v.mode.as_str()) {
+                ("case", "UPPERCASE") => "ABC",
+                ("case", "lowercase") => "abc",
+                ("case", "Title Case") => "Abc",
+                ("json", "Format") => "Pretty",
+                (_, mode) => mode,
+            };
+            let output = transform(&v.id, &v.input, mode, 0., true);
+            assert_eq!(output, v.expected, "{}", v.name);
+        }
+    }
+
     #[test]
     fn transforms() {
         for (id, s, m, n, out) in [

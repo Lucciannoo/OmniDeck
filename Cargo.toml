@@ -10,19 +10,26 @@ default-run = "QUANT"
 
 [[bin]]
 name="QUANT"
-path="src/main.rs"
+path="src/desktop_main.rs"
 
 [[bin]]
 name="quant-linux"
 path="src/linux_main.rs"
 
+[[bin]]
+name = "quant-mac-engine"
+path = "src/mac_main.rs"
+
 [build-dependencies]
+serde_json = "1"
+
+[target.'cfg(windows)'.build-dependencies]
 cc = "1"
 winresource="0.1"
 
-[dependencies]
+# The native macOS app links only the shared processing engine.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 arboard={version="3.7",default-features=false,features=["image-data"]}
-nnnoiseless={version="0.5",default-features=false}
 if-addrs="0.16"
 httparse="1"
 
@@ -33,11 +40,14 @@ chrono="0.4"
 base64="0.22"
 percent-encoding="2"
 rand="0.8"
-rustfft="6.4"
-sha2="0.10"
 rcgen="0.13"
 
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6","xdg-portal"] }
+
+[dependencies]
+nnnoiseless={version="0.5",default-features=false}
+rustfft="6.4"
+sha2="0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
@@ -55,7 +65,7 @@ windows = { version = "0.62", features = ["Media_Ocr","Data_Pdf","Storage","Grap
 wasapi = "0.28"
 windows-sys = { version = "0.61", features=["Win32_System_DataExchange","Win32_System_Memory","Win32_Storage_FileSystem","Win32_UI_Shell_Common","Win32_Graphics_Dwm","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_Foundation","Win32_System_JobObjects","Win32_System_Threading","Win32_System_Diagnostics_ToolHelp","Win32_Security","Win32_System_Registry","Win32_UI_Shell","Win32_UI_Input_KeyboardAndMouse","Win32_UI_ColorSystem","Win32_UI_HiDpi","Win32_System_SystemInformation","Win32_System_LibraryLoader"] }
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 arboard={version="3.7",default-features=false,features=["image-data","wayland-data-control"]}
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
@@ -65,11 +75,13 @@ x11rb = { version = "0.13", features = ["randr","shape"] }
 # Shapes captions, with right-to-left text and font fallback.
 cosmic-text = { version = "0.19", default-features = false, features = ["std","swash","fontconfig"] }
 cpal = "0.18"
-libc = "0.2"
 zbus = "5"
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
-[dev-dependencies]
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
 winit = { version = "0.30.13", default-features = false }
 
 [profile.release]
