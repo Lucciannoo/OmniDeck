@@ -616,7 +616,9 @@ private extension PictureTests {
     static func encoders(_ renderer: PictureRenderer, _ root: URL) async throws {
         let noise = root.appendingPathComponent("texture.png")
         try pattern(noise, 192, 128) { x, y in
-            let sample = UInt8((x * 73 + y * 131 + x * y * 17 % 251) % 256)
+            let linear: Int = x * 73 + y * 131
+            let variation: Int = (x * y * 17) % 251
+            let sample = UInt8((linear + variation) % 256)
             return Pixel(sample, sample, sample, 255)
         }
         let texture = try Raster(noise)

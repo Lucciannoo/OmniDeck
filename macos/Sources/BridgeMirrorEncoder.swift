@@ -62,7 +62,7 @@ final class BridgeMirrorEncoder {
         }
     }
 
-    private enum Failure: Error {
+    enum Failure: Error {
         case input, malformed, dropped, bitrate, videoToolbox(OSStatus)
     }
 

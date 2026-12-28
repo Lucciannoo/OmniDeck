@@ -300,7 +300,12 @@ import UniformTypeIdentifiers
         try write([10, 20, 30, 0], width: 1, to: url)
         let transparent = try await QColorPhoto.read(url, paletteOnly: true)
         precondition(transparent.palette.isEmpty)
-        let colors = (0..<32).flatMap { i -> [UInt8] in [UInt8(i % 8 * 32), UInt8(i / 8 * 32), 0, 255] }
+        var colors = [UInt8]()
+        for i in 0..<32 {
+            let red = UInt8((i % 8) * 32)
+            let green = UInt8((i / 8) * 32)
+            colors.append(contentsOf: [red, green, 0, 255])
+        }
         try write(colors, width: 8, to: url)
         let many = try await QColorPhoto.read(url, paletteOnly: true)
         precondition(many.palette.count == 12 && Set(many.palette.map(\.hex)).count == 12)

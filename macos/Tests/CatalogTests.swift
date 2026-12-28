@@ -383,6 +383,8 @@ import AppKit
         defer { window.close() }
 
         func render(_ id: String, _ dark: Bool, save: Bool) async throws {
+            print("Rendering \(id)")
+            fflush(nil)
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.appearance = appearance
             let root = MacRootView(model: workspace)
@@ -392,7 +394,9 @@ import AppKit
             window.contentView = hosting
             hosting.appearance = appearance
             hosting.frame = bounds
-            window.displayIfNeeded()
+            // The test draws offscreen into a bitmap below. Avoid submitting
+            // a second on-screen Metal pass for the hidden window.
+            hosting.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(save ? 42 : 5))
             hosting.layoutSubtreeIfNeeded()
             guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { throw QError(verbatim: "Could not render " + id) }
@@ -598,11 +602,13 @@ import AppKit
     }
 
     static func main() async throws {
+        print("Catalog startup"); fflush(nil)
         NSApplication.shared.setActivationPolicy(.prohibited)
         hiddenCover(NSSize(width: 640, height: 480))
         hiddenCover(NSSize(width: 720, height: 1280))
         hiddenCover(NSSize(width: 1512, height: 982))
         labelContrast()
+        print("Catalog editors"); fflush(nil)
         try await editors()
         steppedSliders()
         copyResults()

@@ -1250,7 +1250,8 @@ private enum BridgeLoopback {
         try await phone.request("get", status: 415, headers: ["X-Video": "bad"])
         let decoder = BridgeVideoDecoder()
         var lastGeneration: UInt32 = 0
-        for request in ["key", "key", "1"] {
+        var avcAvailable = true
+        requests: for (attempt, request) in ["key", "key", "1"].enumerated() {
             if request == "1" {
                 // A frozen tab can miss visibilitychange and resume with its
                 // old decoder. Even a normal read must get an independent frame.
@@ -1269,6 +1270,19 @@ private enum BridgeLoopback {
                 lastGeneration = try await applyPendingMirror(observer, to: capture, after: lastGeneration)
                 let (packet, response) = try await phone.request("get", status: 0, headers: ["X-Video": "1", "X-Wait": "1"])
                 if response.statusCode == 204 { continue }
+                // Virtual Macs can lack the low-latency AVC encoder. Accept the
+                // protocol's fallback only if a separate encoder also fails.
+                if response.statusCode == 415, attempt == 0 {
+                    let sample = try screenSample(.complete)
+                    guard let buffer = sample.imageBuffer else { throw QError("Missing test frame.") }
+                    do {
+                        _ = try BridgeMirrorEncoder(profile: profile).encode(buffer, forceKey: true)
+                    } catch BridgeMirrorEncoder.Failure.videoToolbox(let status) {
+                        avcAvailable = false
+                        print("Low-latency AVC unavailable (\(status)). Verifying JPEG recovery after HTTP 415.")
+                        break requests
+                    }
+                }
                 guard response.statusCode == 200, response.mimeType == "application/octet-stream",
                       packet.first == 1, packet.count > 5 else { throw QError("Missing mirror keyframe.") }
                 let length = packet.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: 1, as: UInt32.self)) }
@@ -1287,12 +1301,18 @@ private enum BridgeLoopback {
         guard case .mirror(0, .full) = try await observer.next() else { throw QError("Missing JPEG fallback.") }
         capture.setMirrorVideo(0)
         let (fallback, _) = try await phone.nextData()
-        precondition(fallback.starts(with: [0xff, 0xd8]))
+        guard fallback.starts(with: [0xff, 0xd8]),
+              let fallbackSource = CGImageSourceCreateWithData(fallback as CFData, nil),
+              let recovered = CGImageSourceCreateImageAtIndex(fallbackSource, 0, nil) else {
+            throw QError("Invalid JPEG after switching back from AVC.")
+        }
+        checkBars(recovered)
         do {
             try capture.consume(screenSample(.suspended), of: .screen)
             throw QError("Expected the mirror to stop on suspension.")
         } catch let error as QError where error.message.contains("interrupted") { }
-        print("second: 4K landscape and portrait scaling, 30 fps cap, 640 × 360 JPEG contrast, AVC key refresh, static fallback, HTTPS revisions and suspension passed")
+        if avcAvailable { print("AVC key refresh passed") }
+        print("second: 4K landscape and portrait scaling, 30 fps cap, 640 × 360 JPEG contrast, static fallback, HTTPS revisions and suspension passed")
     }
 
     static func sampleValue(_ index: Int, _ channel: Int) -> Int16 {

@@ -101,8 +101,20 @@ enum PaperPDF {
             let draft = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".pdf")
             try FileManager.default.moveItem(at: url, to: draft)
             let reopened = try open(draft)
-            guard reopened.pageCount == pdf.pageCount, reopened.write(to: url),
-                  try !needsReindexing(url) else { throw Problem.write }
+            guard reopened.pageCount == pdf.pageCount, reopened.write(to: url) else { throw Problem.write }
+            if try needsReindexing(url) {
+                // Materialize the pages from the first draft before writing
+                // through a data provider. Never publish a broken xref table.
+                guard let copy = PDFDocument(data: try Data(contentsOf: draft)),
+                      copy.pageCount == pdf.pageCount else { throw Problem.write }
+                for index in 0..<copy.pageCount {
+                    try Task.checkCancellation()
+                    guard copy.page(at: index) != nil else { throw Problem.write }
+                }
+                guard let bytes = copy.dataRepresentation() else { throw Problem.write }
+                try bytes.write(to: url, options: .atomic)
+                guard try !needsReindexing(url) else { throw Problem.write }
+            }
         }
         guard PDFDocument(url: url)?.pageCount == pdf.pageCount else { throw Problem.write }
     }
@@ -114,6 +126,9 @@ enum PaperPDF {
     static func merge(_ files: [URL], forms: Forms, to result: URL) throws -> URL? {
         let folder = result.deletingLastPathComponent()
         var merged = PDFDocument()
+        // Copied pages can lazily load fonts and annotations during serialization.
+        var providers: [PDFDocument] = []
+        defer { withExtendedLifetime(providers) {} }
         var hasInteractiveForm = false
         var navigation = Navigation()
         for (index, input) in files.enumerated() {
@@ -129,11 +144,13 @@ enum PaperPDF {
                     throw Problem.flatten(input.lastPathComponent)
                 }
             }
+            providers.append(document)
             try navigation.record(document, offset: merged.pageCount)
             if interactive && forms == .editable {
                 // PDFKit copies widget appearances between documents, but the
                 // AcroForm field tree belongs to the original document catalog.
                 guard !hasInteractiveForm else { throw Problem.multipleForms }
+                providers.append(merged)
                 try insertPages(merged, into: document, at: 0)
                 merged = document
                 hasInteractiveForm = true
