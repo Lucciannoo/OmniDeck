@@ -1,7 +1,7 @@
 // Swift passes each argument separately. Reserve stdout for the result path
 // or a structured reply. Never include a pasted URL or QR payload in argv.
 #[cfg(target_os = "macos")]
-use quant::{
+use omnideck::{
     document,
     engine::{self, Job, Result},
     workshop,
@@ -47,7 +47,7 @@ fn execute(args: &[String]) -> Result<String> {
     };
     match args {
         [arg] if arg == "--version" => {
-            return Ok(format!("quant-mac-engine {}", env!("CARGO_PKG_VERSION")));
+            return Ok(format!("omnideck-mac-engine {}", env!("CARGO_PKG_VERSION")));
         }
         [flag] if flag == "--tune-narration" => {
             let input = request(16 * 1024)?.ok_or("Invalid narration measurement.")?;
@@ -87,7 +87,7 @@ fn execute(args: &[String]) -> Result<String> {
         _ => {}
     }
     let [kind, source, option, folder] = args else {
-        return Err("Usage: quant-mac-engine [--json] <id> <source> <option> <outputdir>".into());
+        return Err("Usage: omnideck-mac-engine [--json] <id> <source> <option> <outputdir>".into());
     };
     if folder.is_empty() {
         return Err("Choose an output folder.".into());
@@ -194,6 +194,6 @@ fn cli_results_are_absolute_and_do_not_replace_existing_files() {
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    eprintln!("quant-mac-engine requires macOS.");
+    eprintln!("omnideck-mac-engine requires macOS.");
     std::process::exit(1);
 }

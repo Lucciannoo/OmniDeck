@@ -14,7 +14,7 @@ use super::{
     guard, screen, tr,
 };
 use eframe::egui::{ComboBox, Context, Ui};
-use quant::engine::{self, Result, err};
+use omnideck::engine::{self, Result, err};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::{
@@ -102,7 +102,7 @@ fn names(json: &str) -> Result<Vec<String>> {
 }
 fn free_name(taken: &[String]) -> String {
     (1..)
-        .map(|n| format!("QUANT-{n}"))
+        .map(|n| format!("OmniDeck-{n}"))
         .find(|n| !taken.contains(n))
         .unwrap()
 }
@@ -165,7 +165,7 @@ fn sway_message(kind: u32, text: &str) -> Vec<u8> {
     m
 }
 /// Speaks to sway directly: a helper program could still add the monitor
-/// after QUANT and its guard have ended.
+/// after OmniDeck and its guard have ended.
 fn sway(kind: u32, text: &str) -> Result<Option<String>> {
     let path = std::env::var_os("SWAYSOCK").ok_or("SWAYSOCK")?;
     let Some(mut socket) = connect(path.into())? else {
@@ -211,12 +211,12 @@ fn added(before: &[String], now: &[String]) -> Option<String> {
 // ---------------------------------------------------------------------------
 // Removing
 
-/// A monitor that QUANT added, or is about to add.
+/// A monitor that OmniDeck added, or is about to add.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Ours {
     Hyprland(String),
     Sway(String),
-    /// sway picks the name itself. Until QUANT has read it, the monitors that
+    /// sway picks the name itself. Until OmniDeck has read it, the monitors that
     /// were there before tell ours from everybody else's.
     SwayNext(Vec<String>),
 }
@@ -240,7 +240,7 @@ impl Ours {
     }
 }
 
-/// True once QUANT is closing. Held while a monitor is being added, so one is
+/// True once OmniDeck is closing. Held while a monitor is being added, so one is
 /// never added behind the back of the closing guard.
 static CLOSED: Mutex<bool> = Mutex::new(false);
 /// Call before `guard::finish`.
@@ -330,7 +330,7 @@ impl Drop for Bus {
     }
 }
 /// One open session. The desktop removes the display when it ends, and it
-/// ends with the bus connection, whatever happens to QUANT.
+/// ends with the bus connection, whatever happens to OmniDeck.
 struct Session {
     bus: Bus,
     path: OwnedObjectPath,
@@ -354,7 +354,7 @@ fn request<'a>(
     call: impl FnOnce(&Proxy, Options<'a>) -> zbus::Result<OwnedObjectPath>,
 ) -> Result<HashMap<String, OwnedValue>> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
-    let token = format!("quant_display{}", COUNT.fetch_add(1, SeqCst));
+    let token = format!("omnideck_display{}", COUNT.fetch_add(1, SeqCst));
     let own = bus.unique_name().ok_or("D-Bus")?.to_string();
     let own = own.trim_start_matches(':').replace('.', "_");
     let path = format!("{PORTAL_PATH}/request/{own}/{token}");
@@ -419,7 +419,7 @@ fn ask_desktop(live: &AtomicBool, en: bool) -> Result<(Session, u32, Option<Size
         .get_property::<u32>("AvailableCursorModes")
         .unwrap_or(0)
         & CURSOR_IN_PICTURE;
-    let options = Options::from([("session_handle_token", Value::from("quant_display"))]);
+    let options = Options::from([("session_handle_token", Value::from("omnideck_display"))]);
     let made = request(&bus, live, en, options, |p, o| {
         p.call("CreateSession", &(o,))
     })?;
@@ -850,17 +850,17 @@ mod tests {
 
     #[test]
     fn words_hyprland_requests() {
-        let json = r#"[{"id":0,"name":"eDP-1"},{"id":1,"name":"QUANT-1","width":1280}]"#;
+        let json = r#"[{"id":0,"name":"eDP-1"},{"id":1,"name":"OmniDeck-1","width":1280}]"#;
         let names = names(json).unwrap();
-        assert_eq!(names, ["eDP-1", "QUANT-1"]);
-        assert_eq!(free_name(&names), "QUANT-2");
-        assert_eq!(free_name(&[]), "QUANT-1");
-        let [lua, older] = hyprland_rules("QUANT-1", [1080, 1920]);
+        assert_eq!(names, ["eDP-1", "OmniDeck-1"]);
+        assert_eq!(free_name(&names), "OmniDeck-2");
+        assert_eq!(free_name(&[]), "OmniDeck-1");
+        let [lua, older] = hyprland_rules("OmniDeck-1", [1080, 1920]);
         assert_eq!(
             lua,
-            r#"/eval hl.monitor({output="QUANT-1",mode="1080x1920@60",position="auto",scale="1"})"#
+            r#"/eval hl.monitor({output="OmniDeck-1",mode="1080x1920@60",position="auto",scale="1"})"#
         );
-        assert_eq!(older, "/keyword monitor QUANT-1,1080x1920@60,auto,1");
+        assert_eq!(older, "/keyword monitor OmniDeck-1,1080x1920@60,auto,1");
     }
 
     #[test]
@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn the_guard_can_store_every_kind() {
         for ours in [
-            Ours::Hyprland("QUANT-1".into()),
+            Ours::Hyprland("OmniDeck-1".into()),
             Ours::Sway("HEADLESS-3".into()),
             Ours::SwayNext(vec!["DP-1".into()]),
         ] {
@@ -952,8 +952,8 @@ mod tests {
         assert_eq!(first_stream(&HashMap::new()), None);
     }
 
-    // The tests below need a running desktop and `QUANT_GUARD`, a path to a
-    // normal quant-linux build.
+    // The tests below need a running desktop and `OMNIDECK_GUARD`, a path to a
+    // normal omnideck-linux build.
 
     fn monitors() -> Vec<String> {
         let mut l: Vec<_> = colour::outputs().into_iter().map(|o| o.name).collect();
@@ -1115,7 +1115,7 @@ mod tests {
                 sway_ok("create_output").unwrap();
             }
         };
-        make("QUANT-1");
+        make("OmniDeck-1");
         wait_until("own", || monitors().len() == start.len() + 1);
         let before = monitors();
         // Two at once, and the first one goes first.
@@ -1172,7 +1172,7 @@ mod tests {
                 "{}::{test}",
                 module_path!().split_once("::").unwrap().1
             ))
-            .env("QUANT_OWNER", "1")
+            .env("OMNIDECK_OWNER", "1")
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -1181,7 +1181,7 @@ mod tests {
     #[test]
     #[ignore = "Adds a display, kills its owner and looks whether it goes away"]
     fn a_killed_owner_leaves_no_display() {
-        if std::env::var_os("QUANT_OWNER").is_some() {
+        if std::env::var_os("OMNIDECK_OWNER").is_some() {
             let live = AtomicBool::new(true);
             let mut e = Extra::open([1280, 720], &live, true).unwrap();
             frame(&mut e, "first frame", |_| true);
@@ -1231,7 +1231,7 @@ mod tests {
     #[ignore = "Asks KDE Plasma or GNOME for a display; somebody must allow it in the dialog"]
     fn the_desktop_adds_a_display_after_asking() {
         let live = AtomicBool::new(true);
-        let owner_run = std::env::var_os("QUANT_OWNER").is_some();
+        let owner_run = std::env::var_os("OMNIDECK_OWNER").is_some();
         let before = monitors();
         println!("{:?}, offers {:?}", desktop::current(), support());
         let mut e = Extra::open([1280, 720], &live, true).unwrap();

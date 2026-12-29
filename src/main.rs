@@ -37,7 +37,7 @@ mod voice;
 mod welcome;
 use eframe::egui::*;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, hotkey::HotKey};
-use quant::{
+use omnideck::{
     engine::{self, Result, err},
     system,
 };
@@ -149,7 +149,7 @@ fn user_folder(desktop: bool) -> PathBuf {
     })
 }
 fn dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("QUANT")
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("OmniDeck")
 }
 fn write(name: &str, value: &impl Serialize) -> Result<()> {
     write_to(&dir(), name, value)
@@ -160,39 +160,9 @@ fn write_to(d: &Path, name: &str, value: &impl Serialize) -> Result<()> {
     fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(err)?).map_err(err)?;
     fs::rename(tmp, d.join(format!("{name}.json"))).map_err(err)
 }
-// One-time import for existing installations. Never overwrite an existing profile.
-fn import_legacy() {
-    let root = dir();
-    let old = root.with_file_name("Quiver");
-    if root.join("preferences.json").exists() || !old.join("preferences.json").is_file() {
-        return;
-    }
-    if fs::create_dir_all(&root).is_err() {
-        return;
-    }
-    for name in [
-        "sorter-history.json",
-        "intent.json",
-        "mobile-cert.pem",
-        "mobile-key.pem",
-        "preferences.json",
-    ] {
-        let target = root.join(name);
-        if !target.exists() && old.join(name).is_file() {
-            let _ = fs::copy(old.join(name), target);
-        }
-    }
-}
+// Keep this fork's preferences, pairing material and history in its own profile.
 fn read<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
-    let path = dir().join(format!("{name}.json"));
-    let path = if path.exists() {
-        path
-    } else {
-        dir()
-            .with_file_name("cz.vectra.native")
-            .join(format!("{name}.json"))
-    };
-    fs::read(path)
+    fs::read(dir().join(format!("{name}.json")))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
@@ -305,7 +275,7 @@ fn tray(a: &AppHandle, en: bool) -> Result<tray_icon::TrayIcon> {
     }));
     let icon = logo();
     TrayIconBuilder::new()
-        .with_tooltip("QUANT")
+        .with_tooltip("OmniDeck")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_icon(tray_icon::Icon::from_rgba(icon.rgba, icon.width, icon.height).map_err(err)?)
@@ -361,25 +331,17 @@ struct Prefs {
     limit: limiter::Settings,
     look: look::Settings,
     shot: shot::Settings,
-    /// The version that last ran, to say once that QUANT was updated.
+    /// The version that last ran, to say once that OmniDeck was updated.
     seen: String,
 }
 impl Default for Prefs {
     fn default() -> Self {
-        let original = dir()
-            .parent()
-            .unwrap()
-            .join("cz.vectra.desktop/folder.json");
-        let folder = fs::read(original)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<PathBuf>(&b).ok())
-            .filter(|p| p.is_absolute() && p.is_dir())
-            .unwrap_or_else(|| user_folder(false).join("QUANT"));
+        let folder = user_folder(false).join("OmniDeck");
         Self {
             en: false,
             compact: true,
             free_size: true,
-            check_updates: true,
+            check_updates: updates::configured(),
             pinned: false,
             toured: true,
             greeting: true,
@@ -452,7 +414,7 @@ struct App {
     tabs: tabs::Tabs,
     rescue: rescue::Files,
     limiter: limiter::Panel,
-    netcheck: quant::netcheck::Test,
+    netcheck: omnideck::netcheck::Test,
     busy: bool,
     cancel: Arc<AtomicBool>,
     paths: Vec<PathBuf>,
@@ -876,23 +838,23 @@ impl eframe::App for App {
 fn autostart_launch() -> bool {
     std::env::args_os().any(|a| a == "--autostart")
 }
-// Windows starts QUANT with a visible welcome window unless it was turned off.
+// Windows starts OmniDeck with a visible welcome window unless it was turned off.
 fn hello_launch(p: &Prefs) -> bool {
     autostart_launch() && p.greeting && !std::env::args_os().any(|a| a == "--updated")
 }
 // An older copy, such as a portable or build folder, may own the startup
-// entry. The installed QUANT takes it over so Windows starts the current version.
+// entry. The installed OmniDeck takes it over so Windows starts the current version.
 fn claim_autostart() -> bool {
-    let Some(command) = system::autostart("QUANT") else {
+    let Some(command) = system::autostart("OmniDeck") else {
         return false;
     };
     let (Ok(exe), Some(local)) = (std::env::current_exe(), std::env::var_os("LOCALAPPDATA")) else {
         return true;
     };
-    let installed = PathBuf::from(local).join(r"Programs\QUANT\QUANT.exe");
+    let installed = PathBuf::from(local).join(r"Programs\OmniDeck\OmniDeck.exe");
     let own = exe.to_string_lossy().to_lowercase();
     if own == installed.to_string_lossy().to_lowercase() && !command.to_lowercase().contains(&own) {
-        let _ = system::set_autostart("QUANT", Some(&format!(r#""{}" --autostart"#, exe.display())));
+        let _ = system::set_autostart("OmniDeck", Some(&format!(r#""{}" --autostart"#, exe.display())));
     }
     true
 }
@@ -950,7 +912,7 @@ fn main() -> eframe::Result {
     if std::env::args_os().any(|a| a == "--check-package") {
         std::process::exit(if check_bundle() { 0 } else { 2 });
     }
-    let title = "QUANT";
+    let title = "OmniDeck";
     let wide: Vec<_> = title.encode_utf16().chain([0]).collect();
     unsafe {
         let mut h = FindWindowW(std::ptr::null(), wide.as_ptr());
@@ -977,9 +939,11 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
-    import_legacy();
     updates::clear_staged();
     let mut p: Prefs = read("preferences");
+    if !dir().join("preferences.json").exists() {
+        p.en = true;
+    }
     if !dir().join("preferences.json").exists() || std::env::args_os().any(|a| a == "--first-run") {
         p.toured = false;
     }

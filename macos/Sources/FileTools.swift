@@ -677,7 +677,7 @@ enum QFSorter {
 // partially completed operation can be reversed after an app restart.
 actor QFHistory {
     static let shared = QFHistory(file: URL.applicationSupportDirectory
-        .appending(path: "QUANT/Sorter/undo.json"))
+        .appending(path: "OmniDeck/Sorter/undo.json"))
     private let file: URL
 
     init(file: URL) { self.file = file }
@@ -722,15 +722,15 @@ actor QFHistory {
             let code = errno
             close(directory)
             if code == EWOULDBLOCK {
-                throw QError("Another copy of QUANT is sorting files. Wait for it to finish and try again.")
+                throw QError("Another copy of OmniDeck is sorting files. Wait for it to finish and try again.")
             }
             throw qfSystemError(String(localized: "Cannot lock the undo folder"), code)
         }
-        // The journal has its own QUANT/Sorter directory in Application
+        // The journal has its own OmniDeck/Sorter directory in Application
         // Support. Never apply this to the folder the user is organising.
         guard QOwnerAccess.protect(directory, original: info) else {
             close(directory)
-            throw QError("QUANT couldn’t keep the undo history private. Check permissions in Application Support.")
+            throw QError("OmniDeck couldn’t keep the undo history private. Check permissions in Application Support.")
         }
         return directory
     }
@@ -750,7 +750,7 @@ actor QFHistory {
         }
         var created = stat()
         guard fstat(fd, &created) == 0, QOwnerAccess.protect(fd, original: created) else {
-            throw QError("QUANT couldn’t keep the undo history private. Check permissions in Application Support.")
+            throw QError("OmniDeck couldn’t keep the undo history private. Check permissions in Application Support.")
         }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         try handle.write(contentsOf: JSONEncoder().encode(batches))

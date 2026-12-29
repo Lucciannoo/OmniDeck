@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stage the local Voice Split dependencies for Apple Silicon.
 # Usage: macos/fetch-onnx.sh [--verify] STAGING_DIRECTORY
-# --verify is offline. Set QUANT_ARCHIVES to an absolute directory to use only
+# --verify is offline. Set OMNIDECK_ARCHIVES to an absolute directory to use only
 # previously downloaded archives. Add Spleeter-LICENSE.txt and
 # sherpa-onnx-LICENSE.txt there for a fully offline restore.
 set -eu
@@ -21,7 +21,7 @@ verify_onnx() (
         exit 1
     fi
     shasum -a 256 -c <<'HASHES'
-5a40e7fbaad569667a25c418b3d4fe2d7e592372d20c202ef9e44f836b015928  licenses/QUANT-Voice-Split-Sources.txt
+5a40e7fbaad569667a25c418b3d4fe2d7e592372d20c202ef9e44f836b015928  licenses/OmniDeck-Voice-Split-Sources.txt
 b15e40c921ec6fe997e0d88ddab9c26fb915bebbbb9496530d3f98f317d4325a  licenses/Spleeter-LICENSE.txt
 2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c  licenses/onnxruntime-LICENSE.txt
 d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270  licenses/onnxruntime-ThirdPartyNotices.txt
@@ -36,8 +36,8 @@ HASHES
 download_onnx() {
     # An explicit archive directory selects offline staging. A missing file
     # must fail here so staging never silently contacts a remote host.
-    if [ -n "${QUANT_ARCHIVES:-}" ]; then
-        cp "$QUANT_ARCHIVES/${2##*/}" "$2"
+    if [ -n "${OMNIDECK_ARCHIVES:-}" ]; then
+        cp "$OMNIDECK_ARCHIVES/${2##*/}" "$2"
         return
     fi
     curl -q --fail --silent --show-error --location --retry 2 --connect-timeout 20 \
@@ -61,7 +61,7 @@ for folder in tools licenses "tools/$model"; do
     fi
     mkdir -p "$folder"
 done
-stage=$(mktemp -d .quant-onnx.XXXXXXXX)
+stage=$(mktemp -d .omnideck-onnx.XXXXXXXX)
 trap 'rm -r "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$stage/tools" "$stage/licenses"
@@ -80,8 +80,8 @@ ARCHIVES
     tar -xjf "$model.tar.bz2" -C tools "$model/vocals.int8.onnx" "$model/accompaniment.int8.onnx"
     download_onnx https://raw.githubusercontent.com/deezer/spleeter/6f2c8a2e283914faa544631430f65b793f1b1218/LICENSE licenses/Spleeter-LICENSE.txt
     download_onnx https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/901b3f01500523010071a9ffd2744cab3bd30e8c/LICENSE licenses/sherpa-onnx-LICENSE.txt
-    cat > licenses/QUANT-Voice-Split-Sources.txt <<'NOTICES'
-QUANT for macOS
+    cat > licenses/OmniDeck-Voice-Split-Sources.txt <<'NOTICES'
+OmniDeck for macOS
 Voice Split
 
 Microsoft ONNX Runtime 1.32.0 for Apple Silicon
@@ -103,7 +103,7 @@ Spleeter by Deezer
 
 Voice Split uses the two-stem model converted to ONNX and quantized to
 8-bit integers by the sherpa-onnx project. The upstream models separate
-vocals and accompaniment. In three-track mode QUANT further splits the
+vocals and accompaniment. In three-track mode OmniDeck further splits the
 accompaniment with a harmonic and percussive filter.
 
 See Spleeter-LICENSE.txt for Deezer's MIT notice and sherpa-onnx-LICENSE.txt
@@ -116,7 +116,7 @@ Conversion and release
 https://k2-fsa.github.io/sherpa/onnx/source-separation/models.html
 https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models
 
-Archive and SHA-256 values pinned in QUANT's src/split.rs
+Archive and SHA-256 values pinned in OmniDeck's src/split.rs
 https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/sherpa-onnx-spleeter-2stems-int8.tar.bz2
 SHA-256  c5dc8edfa08cc9a6d82670fcca15cfe671e446385e1a28c9da8c1816d238ea17
 vocals.int8.onnx

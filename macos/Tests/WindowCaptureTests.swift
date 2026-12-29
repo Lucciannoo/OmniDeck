@@ -1,5 +1,5 @@
-// Opt in with macos/test.py /path/to/QUANT.app --only WindowCaptureTests.
-// Set QUANT_MOTION_SECONDS=8 for a motion benchmark at 30 and 60 fps.
+// Opt in with macos/test.py /path/to/OmniDeck.app --only WindowCaptureTests.
+// Set OMNIDECK_MOTION_SECONDS=8 for a motion benchmark at 30 and 60 fps.
 // Capture a generated offscreen panel, without a microphone or system
 // audio. A GUI login is required. No display-wide fallback or permission prompt.
 import AppKit
@@ -86,7 +86,7 @@ private final class FixturePanel: NSPanel {
         // A sleeping window server can return a single frame and never
         // deliver a redraw. Do not wake the display or report a motion pass.
         let active = CGDisplayIsActive(CGMainDisplayID()) != 0
-        if let argument = ProcessInfo.processInfo.environment["QUANT_MOTION_SECONDS"] {
+        if let argument = ProcessInfo.processInfo.environment["OMNIDECK_MOTION_SECONDS"] {
             guard active else { print("SKIP suite · Motion tests need an awake display."); return }
             guard let seconds = Int(argument), (4...30).contains(seconds) else {
                 throw QError("Choose 4 to 30 seconds per recording.")
@@ -97,7 +97,7 @@ private final class FixturePanel: NSPanel {
 
         let window = try FixturePanel.hidden(size: NSSize(width: 580, height: 270))
         window.backgroundColor = NSColor(srgbRed: 0.02, green: 0.12, blue: 0.15, alpha: 1)
-        let label = NSTextField(labelWithString: "QUANT CHECK 103")
+        let label = NSTextField(labelWithString: "OmniDeck CHECK 103")
         label.font = NSFont.systemFont(ofSize: 41, weight: .semibold)
         label.alignment = .center
         label.textColor = .white
@@ -115,7 +115,7 @@ private final class FixturePanel: NSPanel {
                 try window.requireIsolation()
                 if moving {
                     bar.frame.size.width = 20 + 498 * CGFloat(i + 1) / CGFloat(count)
-                    label.stringValue = "QUANT CHECK 103 · " + String(i)
+                    label.stringValue = "OmniDeck CHECK 103 · " + String(i)
                     label.needsDisplay = true
                     window.contentView?.needsDisplay = true
                 }
@@ -181,7 +181,7 @@ private final class FixturePanel: NSPanel {
                 let png = try await QScreenImage.save(try await QScreenImage.png(image), name: "Test", ext: "png",
                                                      destination: { _, _ in root.appendingPathComponent("target.png") })
                 let text = try await QScreenImage.recognize(try await QScreenImage.load(png), language: "en-US")
-                guard text.contains("QUANT"), text.contains("103") else { throw QError("Window OCR did not match.") }
+                guard text.contains("OmniDeck"), text.contains("103") else { throw QError("Window OCR did not match.") }
                 print("Own window PNG and Vision OCR passed at \(image.width) × \(image.height).")
             }
 
@@ -221,7 +221,7 @@ private final class FixturePanel: NSPanel {
         let markers = active ? ["103", "725"] : ["103"]
         for marker in markers {
             try window.requireIsolation()
-            label.stringValue = "QUANT CHECK " + marker
+            label.stringValue = "OmniDeck CHECK " + marker
             label.needsDisplay = true
             window.contentView?.needsDisplay = true
             window.displayIfNeeded()

@@ -1,4 +1,4 @@
-//! Native Linux front-end for QUANT.
+//! Native Linux front-end for OmniDeck.
 //!
 //! Shares the tool catalog, icons, conversion engine and library with the
 //! Windows application. Tools that depend on Windows-only APIs (screen
@@ -10,10 +10,10 @@ use eframe::egui::{
     Frame, Margin, Mesh, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextureHandle,
     TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use quant::engine::{self, Job, Result};
-use quant::mega::shared_formats;
-use quant::system;
-use quant::workshop;
+use omnideck::engine::{self, Job, Result};
+use omnideck::mega::shared_formats;
+use omnideck::system;
+use omnideck::workshop;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -101,7 +101,7 @@ fn config_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from(".config"))
-        .join("QUANT")
+        .join("OmniDeck")
 }
 
 fn cache_dir() -> PathBuf {
@@ -109,7 +109,7 @@ fn cache_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(|| PathBuf::from(".cache"))
-        .join("QUANT")
+        .join("OmniDeck")
 }
 
 /// X11 clipboards vanish with their owner, so one stays open with the app.
@@ -140,7 +140,7 @@ fn default_folder() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("QUANT")
+        .join("OmniDeck")
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -161,7 +161,7 @@ struct Prefs {
     colour: colour::Settings,
     limiter: limiter::Settings,
     screen: screen::Settings,
-    /// Closing the window keeps QUANT in the tray.
+    /// Closing the window keeps OmniDeck in the tray.
     tray: bool,
     tray_told: bool,
 }
@@ -615,7 +615,7 @@ fn human_error(en: bool, e: &str) -> String {
         .into(),
         "exists" => tr(en, "Cíl už existuje.", "The destination already exists.").into(),
         "missing" => tr(en, "Soubor neexistuje.", "The file does not exist.").into(),
-        _ => match quant::document::explain(en, e) {
+        _ => match omnideck::document::explain(en, e) {
             Some(text) => text.into(),
             None if en => engine::english(e),
             None => e.into(),
@@ -938,7 +938,7 @@ struct LinuxApp {
     clicker: clicker::Panel,
     colour: colour::Panel,
     limiter: limiter::Panel,
-    netcheck: quant::netcheck::Test,
+    netcheck: omnideck::netcheck::Test,
     symbols: crate::symbols::Panel,
     hub: screen::Hub,
     tray: tray::Tray,
@@ -1165,7 +1165,7 @@ impl LinuxApp {
                         ui.add(egui::Image::new((tex.id(), vec2(28., 28.))));
                     }
                     if !narrow {
-                        ui.label(bold("QUANT", 21.));
+                        ui.label(bold("OmniDeck", 21.));
                     }
                 });
                 ui.add_space(14.);
@@ -1992,7 +1992,7 @@ impl LinuxApp {
         } else if t.id == "paper" {
             let ext = self.form.files.first().and_then(|p| p.extension());
             let ext = ext.unwrap_or_default().to_string_lossy().to_lowercase();
-            let options = quant::document::options(&ext, en);
+            let options = omnideck::document::options(&ext, en);
             if !options.iter().any(|(key, _)| *key == option) {
                 option = options[0].0.clone();
             }
@@ -3089,7 +3089,7 @@ impl LinuxApp {
         ui.label(RichText::new(tr(en, "O aplikaci", "About")).strong());
         ui.label(
             RichText::new(format!(
-                "QUANT {} · Linux build\n{}",
+                "OmniDeck {} · Linux build\n{}",
                 env!("CARGO_PKG_VERSION"),
                 tr(
                     en,
@@ -3413,11 +3413,11 @@ impl LinuxApp {
         if !self.p.tray_told {
             self.p.tray_told = true;
             screen::notify(
-                "QUANT",
+                "OmniDeck",
                 tr(
                     self.p.en,
-                    "QUANT běží dál v liště. Ukončíš ho v nabídce jeho ikony.",
-                    "QUANT keeps running in the tray. Quit it from its icon's menu.",
+                    "OmniDeck běží dál v liště. Ukončíš ho v nabídce jeho ikony.",
+                    "OmniDeck keeps running in the tray. Quit it from its icon's menu.",
                 ),
             );
         }
@@ -3501,9 +3501,9 @@ impl eframe::App for LinuxApp {
 
 fn print_help() {
     println!(
-        "QUANT {} (Linux)\n\
+        "OmniDeck {} (Linux)\n\
          \n\
-         Usage: QUANT [options]\n\
+         Usage: OmniDeck [options]\n\
          \n\
          Options:\n\
            --list-tools           List catalog tools and Linux support status\n\
@@ -3593,14 +3593,14 @@ fn check_package() -> bool {
         ok = false;
     }
     if ok {
-        println!("QUANT package OK ({} tools)", en.len());
+        println!("OmniDeck package OK ({} tools)", en.len());
     }
     ok
 }
 
 fn run_cli(args: &[String]) -> i32 {
     let Some(id) = args.first() else {
-        eprintln!("Usage: QUANT --run <tool> <source> [option]");
+        eprintln!("Usage: OmniDeck --run <tool> <source> [option]");
         return 2;
     };
     let Some(source) = args.get(1) else {
@@ -3687,7 +3687,7 @@ pub fn run() -> eframe::Result {
                 std::process::exit(0);
             }
             "--version" | "-V" => {
-                println!("QUANT {}", env!("CARGO_PKG_VERSION"));
+                println!("OmniDeck {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "--list-tools" => {
@@ -3721,8 +3721,8 @@ pub fn run() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("QUANT")
-            .with_app_id("quant-linux")
+            .with_title("OmniDeck")
+            .with_app_id("omnideck-linux")
             .with_inner_size([1040., 720.])
             .with_min_inner_size([720., 460.])
             .with_icon(logo()),
@@ -3733,7 +3733,7 @@ pub fn run() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "QUANT",
+        "OmniDeck",
         options,
         Box::new(|cc| Ok(Box::new(LinuxApp::new(cc)))),
     )
@@ -3869,7 +3869,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         app.p = Prefs {
             en: false,
-            folder: dir.path().join("QUANT"),
+            folder: dir.path().join("OmniDeck"),
             ..Default::default()
         };
         app.last = app.p.clone();
@@ -3889,7 +3889,7 @@ mod tests {
         let ctx = Context::default();
         let mut app = LinuxApp::create(&ctx);
         let dir = tempfile::tempdir().unwrap();
-        app.p.folder = dir.path().join("QUANT");
+        app.p.folder = dir.path().join("OmniDeck");
         app.p.en = true;
         app.last = app.p.clone();
         app.reload_catalog();
@@ -4014,7 +4014,7 @@ mod tests {
     #[test]
     fn default_preferences_and_queries() {
         let p = Prefs::default();
-        assert!(p.folder.ends_with("QUANT"));
+        assert!(p.folder.ends_with("OmniDeck"));
         let en = catalog(true);
         let json = en.iter().find(|t| t.id == "json").unwrap();
         assert!(matches_query(json, "json"));

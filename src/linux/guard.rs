@@ -1,11 +1,11 @@
-//! Puts the display back when QUANT stops, also after a crash or a kill.
+//! Puts the display back when OmniDeck stops, also after a crash or a kill.
 //!
 //! Some display changes outlive the program that made them. Before such a
-//! change a small copy of QUANT is told how to undo it. The copy waits on a
-//! pipe that the kernel closes together with QUANT, whatever ended it, and then
+//! change a small copy of OmniDeck is told how to undo it. The copy waits on a
+//! pipe that the kernel closes together with OmniDeck, whatever ended it, and then
 //! runs the steps. They are also kept in a journal, so the next start finishes
 //! what a power cut or a closed session left behind.
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -106,7 +106,7 @@ fn state_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
         .unwrap_or_else(|| PathBuf::from(".local/state"))
-        .join("QUANT")
+        .join("OmniDeck")
 }
 /// Changes that are not lasting are gone when any of these differs.
 fn session() -> String {
@@ -229,16 +229,16 @@ fn serve(input: impl BufRead, mut output: impl Write, dir: &Path, name: &str) ->
             Err(e) => Err(err(e)),
         };
         let answer = serde_json::to_string(&result.err()).map_err(err)?;
-        // QUANT may be gone already; the end of the input follows then.
+        // OmniDeck may be gone already; the end of the input follows then.
         let _ = writeln!(output, "{answer}").and_then(|_| output.flush());
     }
-    // QUANT ended.
+    // OmniDeck ended.
     let result = book.undo(|_| true);
     book.close();
     result
 }
 
-/// `--display-guard`, started by QUANT itself.
+/// `--display-guard`, started by OmniDeck itself.
 pub fn worker() -> i32 {
     // Only the end of the input stops the guard, so the steps always run.
     // SAFETY: ignoring signals has no preconditions.
@@ -263,7 +263,7 @@ impl Guard {
         let program = std::env::current_exe().map_err(err)?;
         // The test program cannot be its own guard.
         #[cfg(test)]
-        let program = PathBuf::from(std::env::var_os("QUANT_GUARD").ok_or("QUANT_GUARD")?);
+        let program = PathBuf::from(std::env::var_os("OMNIDECK_GUARD").ok_or("OMNIDECK_GUARD")?);
         let mut command = Command::new(program);
         command
             .arg(ARGUMENT)
@@ -329,7 +329,7 @@ impl Shared {
     }
 }
 
-/// Call before a change that would outlive QUANT, and make the change only
+/// Call before a change that would outlive OmniDeck, and make the change only
 /// after `Ok`. The same key replaces the earlier steps. `lasting` marks a
 /// change that the desktop saves in its own settings.
 pub fn arm(key: &str, steps: Vec<Step>, lasting: bool) -> Result<()> {

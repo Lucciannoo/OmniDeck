@@ -67,14 +67,14 @@ enum GuidePermission: String, CaseIterable {
     var settingsInstructions: LocalizedStringKey {
         switch self {
         case .screen:
-            "Open Privacy & Security → Screen & System Audio Recording and enable this copy of QUANT in the top list."
+            "Open Privacy & Security → Screen & System Audio Recording and enable this copy of OmniDeck in the top list."
         case .microphone:
-            "Open Privacy & Security → Microphone and enable this copy of QUANT."
+            "Open Privacy & Security → Microphone and enable this copy of OmniDeck."
         case .pointer:
             if #available(macOS 27.3, *) {
-                "Open Privacy & Security → System & App Protection Override. Review the system-wide controls for this copy of QUANT."
+                "Open Privacy & Security → System & App Protection Override. Review the system-wide controls for this copy of OmniDeck."
             } else {
-                "Open Privacy & Security → Accessibility and enable this copy of QUANT."
+                "Open Privacy & Security → Accessibility and enable this copy of OmniDeck."
             }
         }
     }

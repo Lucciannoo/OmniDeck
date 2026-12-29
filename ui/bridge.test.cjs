@@ -10,7 +10,7 @@ async function exercise(cfg,mode){
     const {url,obs}=await next(),origin=new URL(url).origin;
     let api=url,revision,policy;
     const get=(op,data='',status=200,id='c'.repeat(32),source=origin,headers={})=>new Promise((resolve,reject)=>{
-      const req=http.request(op?api+op:url,{method:op?'POST':'GET',headers:{Origin:source,'X-QUANT':id,...headers},ca:cfg.cert},r=>{
+      const req=http.request(op?api+op:url,{method:op?'POST':'GET',headers:{Origin:source,'X-OmniDeck':id,...headers},ca:cfg.cert},r=>{
         revision=r.headers['x-revision'];
         if(!op)policy=r.headers['content-security-policy'];
         const parts=[];r.on('data',x=>parts.push(x));r.on('end',()=>{if(r.statusCode!==status)reject(Error(op+' '+r.statusCode));else resolve(Buffer.concat(parts))});
@@ -62,7 +62,7 @@ async function exercise(cfg,mode){
       const path=(await get('get')).toString();
       assert(path.startsWith(route+'p/'));
       const call=(op,body,status=200,source=origin)=>new Promise((resolve,reject)=>{
-        const req=http.request(origin+path+op,{method:body?'POST':'GET',headers:{Origin:source,'X-QUANT':'1'},ca:cfg.cert},r=>{
+        const req=http.request(origin+path+op,{method:body?'POST':'GET',headers:{Origin:source,'X-OmniDeck':'1'},ca:cfg.cert},r=>{
           const parts=[];r.on('data',x=>parts.push(x));r.on('end',()=>r.statusCode===status?resolve(Buffer.concat(parts).toString()):reject(Error(op+' '+r.statusCode)));
         });req.on('error',reject);req.end(body);
       });
@@ -106,7 +106,7 @@ async function exercise(cfg,mode){
           const {value,done}=await reader.read();if(done)break;
           all=Buffer.concat([all,value]);
         }
-        return all.toString('latin1').split('--quantframe').length-1
+        return all.toString('latin1').split('--omnideckframe').length-1
       })();
       for(let i=0;i<30;i++)await get('put',jpg);
       await get('clear');assert.equal(await consume,30);assert.equal((await fetch(obs+'/frame')).status,204);
@@ -119,7 +119,7 @@ async function exercise(cfg,mode){
       assert.equal(restarted.status,200);
       await get('put',jpg);
       await get('clear');
-      assert.match(Buffer.from(await restarted.arrayBuffer()).toString('latin1'),/--quantframe/);
+      assert.match(Buffer.from(await restarted.arrayBuffer()).toString('latin1'),/--omnideckframe/);
     }else{
       await get('put',Buffer.from([1,0,2,0]));assert.equal((await next()).pcm,'AQACAA==');
     }

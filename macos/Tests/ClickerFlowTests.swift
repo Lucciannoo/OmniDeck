@@ -19,7 +19,7 @@ enum ClickerFlowTests {
         precondition(QInputAccess.buttons(bundleID: nil).applicationTarget == nil)
         precondition(QInputAccess.buttons(bundleID: "").applicationTarget == nil)
         let scoped = QInputAccess.buttons(bundleID: "test.counter").applicationTarget
-        #if QUANT_AX_TARGETS
+        #if OMNIDECK_AX_TARGETS
         if #available(macOS 27.3, *) { precondition(scoped == "test.counter") }
         else { precondition(scoped == nil) }
         #else

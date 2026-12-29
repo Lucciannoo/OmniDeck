@@ -28,10 +28,10 @@ class BuildTests(unittest.TestCase):
 
     def test_explicit_standalone_scope(self):
         for flags, message in [
-                ([], "Pass QUANT.app"),
+                ([], "Pass OmniDeck.app"),
                 (["--standalone", "--only", "CatalogTests"], "supports only"),
                 (["--standalone", "--extended"], "runs without an app"),
-                (["QUANT.app", "--standalone"], "runs without an app")]:
+                (["OmniDeck.app", "--standalone"], "runs without an app")]:
             with self.subTest(flags=flags):
                 result = subprocess.run([sys.executable, MAC / "test.py", *flags],
                                         capture_output=True, text=True, timeout=10)
@@ -40,20 +40,20 @@ class BuildTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        scratch = tempfile.TemporaryDirectory(prefix="quant build ")
+        scratch = tempfile.TemporaryDirectory(prefix="omnideck build ")
         cls.addClassCleanup(scratch.cleanup)
         cls.publish = Path(scratch.name) / "publish"
         subprocess.run(["xcrun", "swiftc", MAC / "PublishApp.swift", "-o", cls.publish], check=True)
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="quant output ")
+        temp = tempfile.TemporaryDirectory(prefix="omnideck output ")
         self.addCleanup(temp.cleanup)
         self.output = Path(temp.name)
-        self.target = self.output / "QUANT.app"
+        self.target = self.output / "OmniDeck.app"
 
     def stage(self, version):
-        directory = self.output / (".quant." + version)
-        contents = directory / "QUANT.app" / "Contents"
+        directory = self.output / (".omnideck." + version)
+        contents = directory / "OmniDeck.app" / "Contents"
         contents.mkdir(parents=True)
         shutil.copyfile(MAC / "Info.plist", contents / "Info.plist")
         (contents / "marker").write_text(version)
@@ -71,7 +71,7 @@ class BuildTests(unittest.TestCase):
             script = source.replace("set -eu", "set -eu\ncurl() { echo unexpected-request >&2; exit 97; }", 1)
             dest = self.output / name
             result = subprocess.run(["/bin/sh", "-s", "--", str(dest)], input=script, text=True,
-                                    env=dict(os.environ, QUANT_ARCHIVES=str(cache), QUANT_ARCH="arm64"),
+                                    env=dict(os.environ, OMNIDECK_ARCHIVES=str(cache), OMNIDECK_ARCH="arm64"),
                                     capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("unexpected-request", result.stderr)
@@ -100,10 +100,10 @@ class BuildTests(unittest.TestCase):
         engine = stamp(tree, engine_only=True)
         shared = self.output / "shared cache"
         script = ('source macos/engine-env.sh; echo "$CARGO_TARGET_DIR"; '
-                  'echo "$QUANT_MAC_ENGINE_STAMP"; echo "$MACOSX_DEPLOYMENT_TARGET"')
+                  'echo "$OMNIDECK_MAC_ENGINE_STAMP"; echo "$MACOSX_DEPLOYMENT_TARGET"')
         prepared = subprocess.check_output(["/bin/bash", "-eu", "-c", script], cwd=tree, text=True,
                                            env=dict(os.environ, CARGO_TARGET_DIR=str(shared)))
-        self.assertEqual(prepared.splitlines(), [str(shared / "quant-mac"), engine, "15.0"])
+        self.assertEqual(prepared.splitlines(), [str(shared / "omnideck-mac"), engine, "15.0"])
         for name in ["src/extras.rs", "build.rs", "ui/converter.json", "ui/symbols.json", "ui/en.json",
                      "tests/mac_engine.rs", "tests/public_links.json", "macos/Info.plist"]:
             item = tree / name
@@ -126,7 +126,7 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(matches(self.output, os.environ))
 
     def test_archive_has_fixed_metadata_and_rejects_links(self):
-        app = self.stage("one") / "QUANT.app"
+        app = self.stage("one") / "OmniDeck.app"
         marker = app / "Contents/marker"
         first, second = self.output / "first.zip", self.output / "second.zip"
         marker.chmod(0o700)
@@ -136,7 +136,7 @@ class BuildTests(unittest.TestCase):
         WRITE_ZIP(app, second)
         self.assertEqual(first.read_bytes(), second.read_bytes())
         with zipfile.ZipFile(first) as archive:
-            item = archive.getinfo("QUANT.app/Contents/marker")
+            item = archive.getinfo("OmniDeck.app/Contents/marker")
             self.assertEqual(item.date_time, (1980, 1, 1, 0, 0, 0))
             self.assertEqual(item.external_attr >> 16, 0o100755)
             self.assertEqual(archive.read(item), b"one")
@@ -164,7 +164,7 @@ class BuildTests(unittest.TestCase):
         update = self.stage("two")
         self.install(update)
         self.assertEqual((self.target / "Contents/marker").read_text(), "two")
-        self.assertEqual((update / "QUANT.app/Contents/marker").read_text(), "one")
+        self.assertEqual((update / "OmniDeck.app/Contents/marker").read_text(), "one")
 
     def test_unrelated_bundle_and_link_are_preserved(self):
         candidate = self.stage("candidate")
@@ -176,11 +176,11 @@ class BuildTests(unittest.TestCase):
         self.assertNotEqual(subprocess.run([self.publish, candidate], capture_output=True).returncode, 0)
         self.assertEqual(info.read_bytes(), other)
         self.target.rename(self.output / "other")
-        self.target.symlink_to(self.stage("elsewhere") / "QUANT.app")
+        self.target.symlink_to(self.stage("elsewhere") / "OmniDeck.app")
         self.assertNotEqual(subprocess.run([self.publish, candidate], capture_output=True).returncode, 0)
         self.assertTrue(self.target.is_symlink())
         self.assertEqual((self.target / "Contents/marker").read_text(), "elsewhere")
-        self.assertTrue((candidate / "QUANT.app").is_dir())
+        self.assertTrue((candidate / "OmniDeck.app").is_dir())
 
     def test_simultaneous_builds_never_nest(self):
         stages = [self.stage(str(i)) for i in range(6)]
@@ -189,7 +189,7 @@ class BuildTests(unittest.TestCase):
         markers = list(self.output.rglob("marker"))
         self.assertEqual(sorted(p.read_text() for p in markers), list("012345"))
         self.assertTrue((self.target / "Contents/marker").is_file())
-        self.assertFalse(any(self.target.rglob("QUANT.app")))
+        self.assertFalse(any(self.target.rglob("OmniDeck.app")))
 
     def test_phone_fixture_uses_matching_bundle(self):
         ui = self.output / "ui"

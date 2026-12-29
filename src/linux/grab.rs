@@ -6,7 +6,7 @@
 //! them changes, so a still screen costs nothing.
 use super::desktop::{self, Desktop};
 use image::{RgbImage, codecs::jpeg::JpegEncoder, imageops};
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use std::{
     fs::File,
     os::{
@@ -260,7 +260,7 @@ impl Memory {
     fn new(shm: &WlShm, spec: Spec, qh: &QueueHandle<State>) -> Result<Self> {
         let bytes = spec.bytes().ok_or("picture format")?;
         // SAFETY: the name is a C string; a valid descriptor is owned below.
-        let fd = unsafe { libc::memfd_create(c"quant-screen".as_ptr(), libc::MFD_CLOEXEC) };
+        let fd = unsafe { libc::memfd_create(c"omnideck-screen".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             return Err(err(std::io::Error::last_os_error()));
         }

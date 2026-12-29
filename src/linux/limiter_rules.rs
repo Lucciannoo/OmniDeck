@@ -6,7 +6,7 @@
 //! `send` fail with EPERM, which ends calls and QUIC connections. Kernels
 //! before 5.16 and old nft versions lack that hook and get the output one.
 use super::ARGUMENT;
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -24,7 +24,7 @@ type Links = BTreeSet<(String, u32)>;
 /// Bytes per second for download and upload, 0 being unlimited.
 pub type Rates = [u64; 2];
 
-const PREFIX: &str = "quant_limiter_";
+const PREFIX: &str = "omnideck_limiter_";
 const DOWN: usize = 0;
 const UP: usize = 1;
 const CHAINS: [&str; 2] = ["down", "up"];
@@ -292,7 +292,7 @@ impl Guard {
         // SAFETY: plain calls on descriptors this process owns.
         unsafe {
             libc::setsid();
-            // QUANT reads the helper's output until every copy is closed.
+            // OmniDeck reads the helper's output until every copy is closed.
             let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
             for fd in 0..3 {
                 libc::dup2(null, fd);
@@ -526,10 +526,10 @@ mod tests {
     fn finds_its_tables_only() {
         let text = r#"[{"metainfo":{"version":"1.0.9"}},
             {"table":{"family":"inet","name":"filter","handle":1}},
-            {"table":{"family":"ip","name":"quant_limiter_7","handle":2}},
-            {"table":{"family":"inet","name":"quant_limiter_x","handle":3}},
-            {"table":{"family":"inet","name":"quant_limiter_12","handle":4}},
-            {"table":{"family":"netdev","name":"quant_limiter_12","handle":5}}]"#;
+            {"table":{"family":"ip","name":"omnideck_limiter_7","handle":2}},
+            {"table":{"family":"inet","name":"omnideck_limiter_x","handle":3}},
+            {"table":{"family":"inet","name":"omnideck_limiter_12","handle":4}},
+            {"table":{"family":"netdev","name":"omnideck_limiter_12","handle":5}}]"#;
         let list: Vec<_> = serde_json::from_str(text).unwrap();
         assert_eq!(tables(&list), [("inet", 12), ("netdev", 12)]);
         assert!(!helper_running(std::process::id()));

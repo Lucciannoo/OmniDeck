@@ -117,7 +117,7 @@ private struct MacDisplayDevice: SystemDisplayDevice {
     }
 }
 
-/// One session for QUANT's single tool window. Cleanup also runs synchronously
+/// One session for OmniDeck's single tool window. Cleanup also runs synchronously
 /// from the app delegate, independently of SwiftUI teardown order.
 @MainActor
 final class SystemDisplayAdjustment: ObservableObject {
@@ -156,7 +156,7 @@ final class SystemDisplayAdjustment: ObservableObject {
             guard current.valid else { throw QError("The current colour curves cannot be backed up safely.") }
             if let change, change.target.id == id, phase != .restoreNeeded,
                change.target != target || change.applied != current {
-                finish(String(localized: "Display settings changed elsewhere. QUANT left them untouched."))
+                finish(String(localized: "Display settings changed elsewhere. OmniDeck left them untouched."))
             }
             selected = target
             unavailable = ""
@@ -237,14 +237,14 @@ final class SystemDisplayAdjustment: ObservableObject {
         let id = change.target.id
         do {
             guard try device.identify(id) == change.target else {
-                finish(String(localized: "The display or profile changed. QUANT left the new settings untouched."))
+                finish(String(localized: "The display or profile changed. OmniDeck left the new settings untouched."))
                 return
             }
             let current = try device.read(id)
             guard current.valid else { throw QError("macOS returned unreadable colour curves.") }
             if current != change.original {
                 guard current == change.applied || (!change.verified && current.matchesWrite(change.applied)) else {
-                    finish(String(localized: "Display settings changed elsewhere. QUANT left them untouched."))
+                    finish(String(localized: "Display settings changed elsewhere. OmniDeck left them untouched."))
                     return
                 }
                 try device.write(change.original, to: change.target)

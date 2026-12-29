@@ -1,23 +1,23 @@
 [package]
-name = "quant"
+name = "omnideck"
 version = "1.26.0"
 edition = "2024"
-description = "QUANT"
+description = "OmniDeck"
 license = "MIT"
-repository = "https://github.com/noqter/QUANT"
+repository = "https://github.com/Lucciannoo/OmniDeck"
 autobins = false
-default-run = "QUANT"
+default-run = "OmniDeck"
 
 [[bin]]
-name="QUANT"
+name="OmniDeck"
 path="src/desktop_main.rs"
 
 [[bin]]
-name="quant-linux"
+name="omnideck-linux"
 path="src/linux_main.rs"
 
 [[bin]]
-name = "quant-mac-engine"
+name = "omnideck-mac-engine"
 path = "src/mac_main.rs"
 
 [build-dependencies]

@@ -1,9 +1,9 @@
 #!/bin/sh
 # Stage pinned official binaries and notices for a local macOS build.
 # Usage: macos/fetch-tools.sh [--verify] STAGING_DIRECTORY
-# QUANT_ARCH selects arm64, x86_64 or universal. The default is the host.
+# OMNIDECK_ARCH selects arm64, x86_64 or universal. The default is the host.
 # Verification works offline. No downloaded program is executed. You can set
-# QUANT_ARCHIVES to an absolute directory of files under their upstream names.
+# OMNIDECK_ARCHIVES to an absolute directory of files under their upstream names.
 # When set, every file is required and staging never uses the network.
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -40,10 +40,10 @@ SHA-256  x86_64 $x86_archive"
         *) echo "Unsupported Node architecture: $1" >&2; exit 1 ;;
     esac
     cat <<NOTICES
-QUANT for macOS
+OmniDeck for macOS
 Additional command-line helpers
 
-QUANT invokes the following unmodified upstream programs as separate processes.
+OmniDeck invokes the following unmodified upstream programs as separate processes.
 The programs and their bundled dependencies retain their own licenses.
 
 Node.js v26.15.1 LTS for $platform
@@ -91,7 +91,7 @@ verify_node() (
             ;;
         'x86_64 arm64'|'arm64 x86_64')
             arch=universal
-            scratch=$(mktemp -d "${TMPDIR:-/tmp}/quant-node.XXXXXXXX")
+            scratch=$(mktemp -d "${TMPDIR:-/tmp}/omnideck-node.XXXXXXXX")
             trap 'rm -rf "$scratch"' EXIT
             trap 'exit 1' HUP INT TERM
             for slice in arm64 x86_64; do
@@ -110,7 +110,7 @@ verify_node() (
         echo "Expected $1 Node, found $arch." >&2
         exit 1
     fi
-    helper_sources "$arch" | cmp - licenses/QUANT-Helper-Sources.txt
+    helper_sources "$arch" | cmp - licenses/OmniDeck-Helper-Sources.txt
 )
 
 verify_helpers() (
@@ -142,8 +142,8 @@ HASHES
 download_helper() {
     # An explicit archive directory selects offline staging. A missing file
     # must fail here so staging never silently contacts a remote host.
-    if [ -n "${QUANT_ARCHIVES:-}" ]; then
-        cp "$QUANT_ARCHIVES/${1##*/}" "$2"
+    if [ -n "${OMNIDECK_ARCHIVES:-}" ]; then
+        cp "$OMNIDECK_ARCHIVES/${1##*/}" "$2"
         return
     fi
     curl -q --fail --silent --show-error --location --retry 2 --connect-timeout 20 \
@@ -163,17 +163,17 @@ extract_node() (
 )
 
 if [ "$#" = 2 ] && [ "$1" = --verify ]; then
-    verify_helpers "$2" "${QUANT_ARCH:-}"
+    verify_helpers "$2" "${OMNIDECK_ARCH:-}"
     exit 0
 fi
 if [ "$#" != 1 ] || [ -z "$1" ] || [ "$1" = --verify ]; then
     echo "Usage: $0 [--verify] STAGING_DIRECTORY" >&2
     exit 2
 fi
-arch=${QUANT_ARCH:-$(uname -m)}
+arch=${OMNIDECK_ARCH:-$(uname -m)}
 case "$arch" in
     arm64|x86_64|universal) ;;
-    *) echo "QUANT_ARCH must be arm64, x86_64 or universal." >&2; exit 2 ;;
+    *) echo "OMNIDECK_ARCH must be arm64, x86_64 or universal." >&2; exit 2 ;;
 esac
 mkdir -p -- "$1"
 cd -- "$1"
@@ -184,7 +184,7 @@ for folder in tools licenses; do
     fi
     mkdir -p "$folder"
 done
-stage=$(mktemp -d .quant-tools.XXXXXXXX)
+stage=$(mktemp -d .omnideck-tools.XXXXXXXX)
 trap 'rm -r "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$stage/tools" "$stage/licenses"
@@ -214,7 +214,7 @@ mkdir -p "$stage/tools" "$stage/licenses"
     download_helper "$base/THIRD_PARTY_LICENSES.txt" licenses/yt-dlp-THIRD_PARTY_LICENSES.txt
     download_helper https://www.gnu.org/licenses/gpl-3.0.txt licenses/yt-dlp-GPL-3.0.txt
     chmod 755 tools/node tools/yt-dlp
-    helper_sources "$arch" > licenses/QUANT-Helper-Sources.txt
+    helper_sources "$arch" > licenses/OmniDeck-Helper-Sources.txt
 )
 verify_helpers "$stage" "$arch"
 for src in "$stage"/tools/* "$stage"/licenses/*; do

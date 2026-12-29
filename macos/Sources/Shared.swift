@@ -2,16 +2,16 @@ import Darwin
 import Foundation
 
 /// One inventory for Settings and the command-line package check. Resolve
-/// paths on demand so installing a tool while QUANT is open takes effect.
+/// paths on demand so installing a tool while OmniDeck is open takes effect.
 struct AppHelper: Identifiable {
     let id: String
     let title: String
     var required: Bool { Self.isPrivate(id) }
-    static func isPrivate(_ name: String) -> Bool { name.hasPrefix("quant-mac-") }
+    static func isPrivate(_ name: String) -> Bool { name.hasPrefix("omnideck-mac-") }
 
     static let all: [AppHelper] = [
-        .init(id: "quant-mac-engine", title: String(localized: "QUANT media engine")),
-        .init(id: "quant-mac-pdf", title: String(localized: "QUANT PDF export")),
+        .init(id: "omnideck-mac-engine", title: String(localized: "OmniDeck media engine")),
+        .init(id: "omnideck-mac-pdf", title: String(localized: "OmniDeck PDF export")),
         .init(id: "ffmpeg", title: "FFmpeg"),
         .init(id: "ffprobe", title: "FFprobe"),
         .init(id: "yt-dlp", title: String(localized: "Online media")),
@@ -23,7 +23,7 @@ struct AppHelper: Identifiable {
 enum Q {
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
     static let release = "Alpha 3.4" + (build.map { " · Build \($0)" } ?? "")
-    static let base = "QUANT" + ((Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    static let base = "OmniDeck" + ((Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         .map { " \($0)" } ?? "")
 
     static var outputDirectory: URL {
@@ -32,7 +32,7 @@ enum Q {
         }
         let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
         return (movies ?? FileManager.default.homeDirectoryForCurrentUser)
-            .appendingPathComponent("QUANT", isDirectory: true)
+            .appendingPathComponent("OmniDeck", isDirectory: true)
     }
 
     /// The UUID also keeps simultaneous exports and jobs with identical names separate.
@@ -47,7 +47,7 @@ enum Q {
             .joined(separator: "-").trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
         var prefix = String(clean.prefix(120))
         while prefix.utf8.count > 160 { prefix.removeLast() }
-        var result = directory.appendingPathComponent((prefix.isEmpty ? "QUANT" : prefix)
+        var result = directory.appendingPathComponent((prefix.isEmpty ? "OmniDeck" : prefix)
                                                        + "-" + UUID().uuidString.prefix(8).lowercased())
         if !ext.isEmpty {
             guard ext.utf8.count < 48, !ext.contains("/"), !ext.contains(":"), !ext.contains("\0") else {
@@ -134,7 +134,7 @@ enum Q {
     // Pairing already runs on serial network queues. Produce its ticket
     // there, in order, without blocking the main actor or a Swift executor.
     static func engineRequestOnWorker(_ arguments: [String], input: Data) throws -> String {
-        try text(run(CommandJob(), "quant-mac-engine", arguments, input: input))
+        try text(run(CommandJob(), "omnideck-mac-engine", arguments, input: input))
     }
 
     private static func run(_ job: CommandJob, _ name: String, _ arguments: [String], input: Data?) throws -> Data {
@@ -251,7 +251,7 @@ private final class CommandJob: @unchecked Sendable {
         guard let child else { return }
         child.signal(SIGTERM)
         // Allow our Rust helper to reap its children and clean partial exports.
-        // A command that ignores SIGTERM must not linger after QUANT exits.
+        // A command that ignores SIGTERM must not linger after OmniDeck exits.
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self else { return }
             self.lock.withLock {
@@ -275,7 +275,7 @@ private final class CommandJob: @unchecked Sendable {
         }
         // Bundled helpers consume stdin before replying. PDF selections can
         // exceed one pipe buffer. The Rust helper limits requests to 8 KiB.
-        if let input, input.count > 8192, executable.lastPathComponent == "quant-mac-engine" {
+        if let input, input.count > 8192, executable.lastPathComponent == "omnideck-mac-engine" {
             throw POSIXError(.E2BIG)
         }
         let response = input == nil ? nil : Pipe()

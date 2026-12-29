@@ -339,7 +339,7 @@ struct DisplayColourView: View {
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .resizable],
                               backing: .buffered, defer: false, screen: screen)
         window.isReleasedWhenClosed = false
-        window.title = String(localized: "QUANT · Colour preview · \(screen.localizedName)")
+        window.title = String(localized: "OmniDeck · Colour preview · \(screen.localizedName)")
         window.contentView = NSHostingView(rootView: TimedToneBoard(session: session, original: photo?.original,
                                                                    adjusted: adjusted, preview: preview))
         window.setFrame(frame, display: false)

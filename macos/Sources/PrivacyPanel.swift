@@ -149,7 +149,7 @@ extension QDisplayCover {
 
     static func makeWindow(_ display: Display, _ time: QCoverCountdown) -> QCoverPanel {
         let panel = PrivacyWindow(contentRect: display.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        panel.title = String(localized: "QUANT display cover")
+        panel.title = String(localized: "OmniDeck display cover")
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
         panel.isMovable = false
@@ -248,7 +248,7 @@ private struct DisplayCoverView: View {
                     .disabled(cover.screens.isEmpty)
                 }
             }
-            Text("Press Esc while the cover has focus or click Stop cover. Switching tools, hiding QUANT or putting the display to sleep also closes the cover.")
+            Text("Press Esc while the cover has focus or click Stop cover. Switching tools, hiding OmniDeck or putting the display to sleep also closes the cover.")
                 .foregroundStyle(MacInk.hint)
             if !cover.message.isEmpty { Text(cover.message) }
         }

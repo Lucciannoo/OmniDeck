@@ -281,7 +281,7 @@ struct UtilitySymbol: Identifiable {
         enum CodingKeys: String, CodingKey { case name = "en", alias = "cs", symbols }
     }
 
-    static var loadError: QError { QError("The symbol library is missing or damaged. Reinstall QUANT.") }
+    static var loadError: QError { QError("The symbol library is missing or damaged. Reinstall OmniDeck.") }
 
     static func decodeGroups(_ data: Data) throws -> [Group] {
         let groups = try JSONDecoder().decode([Group].self, from: data)

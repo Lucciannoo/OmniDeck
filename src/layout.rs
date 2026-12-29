@@ -57,7 +57,7 @@ fn windows_font(file: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:/Windows".into())).join("Fonts").join(file)
 }
 pub fn theme(ctx: &Context) -> HashMap<String, TextureHandle> {
-    // QUANT has only a dark look. Without this egui follows Windows and replaces
+    // OmniDeck has only a dark look. Without this egui follows Windows and replaces
     // the style below with its own light one, under the same white labels.
     ctx.set_theme(eframe::egui::Theme::Dark);
     let mut fonts = FontDefinitions::default();
@@ -490,12 +490,12 @@ impl App {
         self.icon(p, "brand", c, if small { 21. } else { 27. }, TEXT);
         text(
             p,
-            c + vec2(if small { 19. } else { 23. }, 0.),
-            "QUANT",
+            c + vec2(if small { 16. } else { 20. }, 0.),
+            "OmniDeck",
             if small {
-                16.
+                14.5
             } else if narrow {
-                18.
+                16.
             } else {
                 21.
             },
@@ -534,9 +534,9 @@ impl App {
         }
         self.brand_label(
             ui.painter(),
-            pos2(ox + if small { 19. } else { 25. }, mid),
+            pos2(ox + if small { 16. } else { 20. }, mid),
             small,
-            r.width() < 150.,
+            r.width() < 172.,
         );
         let recording = state.recording;
         let mut pill = None;

@@ -91,7 +91,7 @@ pub fn profile(saturation: f64, curves: &[Vec<u16>; 3]) -> Vec<u8> {
     // KWin works with this gamma itself, so it changes nothing.
     let gamma = numbers(b"para", [0., 2.2]);
     let tags: Vec<(&[&[u8; 4]], Vec<u8>)> = vec![
-        (&[b"desc"], text("QUANT Display colour")),
+        (&[b"desc"], text("OmniDeck Display colour")),
         (&[b"cprt"], text("No copyright, use freely")),
         (&[b"wtpt"], numbers(b"XYZ ", D50)),
         (

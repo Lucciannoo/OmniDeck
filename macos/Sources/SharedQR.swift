@@ -16,7 +16,7 @@ struct QRCodeImage {
 
     static func render(_ input: String, pairing: Bool = false) async throws -> QRCodeImage {
         guard input.utf8.count <= maxBytes else { throw tooLong }
-        let reply = try await Q.run("quant-mac-engine", arguments, input: Data(input.utf8))
+        let reply = try await Q.run("omnideck-mac-engine", arguments, input: Data(input.utf8))
         try Task.checkCancellation()
         return try raster(reply, pairing: pairing)
     }

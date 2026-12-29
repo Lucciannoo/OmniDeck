@@ -1,5 +1,5 @@
 //! Appearance: accent colour, motion, start page, tool order and badges.
-//! The defaults keep the original QUANT look.
+//! The defaults keep the original OmniDeck look.
 use super::*;
 use controls::{dropdown, hint, number, row, setting};
 use layout::{DEFAULT_ACCENT, TEXT, tr};
@@ -16,7 +16,7 @@ pub enum Order {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// None is the QUANT green.
+    /// None is the OmniDeck green.
     pub accent: Option<[u8; 3]>,
     /// Percent of the normal animation time. 0 = no animations.
     pub motion: u32,
@@ -264,8 +264,8 @@ impl App {
             &mut glass,
             t("Liquid glass", "Liquid glass"),
             t(
-                "Průsvitné pozadí s rozmazaným sklem. Zapne se po restartu QUANT. Potřebuje zapnuté efekty průhlednosti ve Windows.",
-                "A see-through background with frosted glass. It turns on after you restart QUANT. Needs transparency effects in Windows.",
+                "Průsvitné pozadí s rozmazaným sklem. Zapne se po restartu OmniDeck. Potřebuje zapnuté efekty průhlednosti ve Windows.",
+                "A see-through background with frosted glass. It turns on after you restart OmniDeck. Needs transparency effects in Windows.",
             ),
             false,
         ) {

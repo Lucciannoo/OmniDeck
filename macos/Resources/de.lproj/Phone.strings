@@ -16,8 +16,8 @@
 "Del" = "Entf";
 "Delete forward" = "Entfernen (vorwärts löschen)";
 "Disconnect" = "Trennen";
-"Disconnected. Create a new code in QUANT." = "Getrennt. Erstelle in QUANT einen neuen Code.";
-"Disconnected. Start pairing in QUANT and reload." = "Getrennt. Starte die Kopplung in QUANT und lade die Seite neu.";
+"Disconnected. Create a new code in OmniDeck." = "Getrennt. Erstelle in OmniDeck einen neuen Code.";
+"Disconnected. Start pairing in OmniDeck and reload." = "Getrennt. Starte die Kopplung in OmniDeck und lade die Seite neu.";
 "Flip camera" = "Kamera wechseln";
 "Front" = "Frontkamera";
 "Full screen" = "Vollbild";
@@ -60,5 +60,5 @@
 "Use one line of up to 400 characters without control characters." = "Verwende eine Zeile mit höchstens 400 Zeichen ohne Steuerzeichen.";
 "Volume down" = "Leiser";
 "Volume up" = "Lauter";
-"Waiting for audio data from your PC. Check audio sharing in QUANT." = "Warte auf Ton vom Mac. Prüfe die Audiofreigabe in QUANT.";
+"Waiting for audio data from your PC. Check audio sharing in OmniDeck." = "Warte auf Ton vom Mac. Prüfe die Audiofreigabe in OmniDeck.";
 "Your PC is sending silence. Play audio and check the app volume." = "Der Mac sendet Stille. Starte die Wiedergabe und prüfe die Lautstärke der App.";

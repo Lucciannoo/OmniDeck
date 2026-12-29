@@ -1,4 +1,4 @@
-// Run with python3 macos/test.py QUANT.app --only CaptureTests. Pass an existing scratch directory.
+// Run with python3 macos/test.py OmniDeck.app --only CaptureTests. Pass an existing scratch directory.
 // These tests use synthetic pixels and PCM data, with no picker, screen or device.
 import AppKit
 import AVFoundation
@@ -505,10 +505,10 @@ extension QCaptureTests {
         do {
             let prepared = try await CaptureRecording.prepare(in: folder)
             let staging = prepared.configuration.outputURL
-            precondition(staging.path.hasPrefix(folder.path + "/.quant-recordings/"))
+            precondition(staging.path.hasPrefix(folder.path + "/.omnideck-recordings/"))
         }
-        let folders = try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent(".quant-recordings").path)
-        precondition(folders == [".quant-owner-v1"], "An empty recording session survived cancellation")
+        let folders = try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent(".omnideck-recordings").path)
+        precondition(folders == [".omnideck-owner-v1"], "An empty recording session survived cancellation")
         try FileManager.default.removeItem(at: folder)
         let old = scratch.appendingPathComponent("cancelled output")
         let cancelled = Task {
@@ -526,7 +526,7 @@ extension QCaptureTests {
         defer { try? fm.removeItem(at: output) }
         let destination = output.appendingPathComponent("Movie.mp4")
 
-        // QUANT-owned exports remain owner-only after publication, even
+        // OmniDeck-owned exports remain owner-only after publication, even
         // with a permissive writer. Do not chmod a pre-existing hard link.
         do {
             let input = output.appendingPathComponent("existing")
@@ -628,7 +628,7 @@ extension QCaptureTests {
         for symbolic in [true, false] {
             let other = output.appendingPathComponent(symbolic ? "Linked" : "Unowned", isDirectory: true)
             try fm.createDirectory(at: other, withIntermediateDirectories: false)
-            let reserved = other.appendingPathComponent(".quant-recordings", isDirectory: true)
+            let reserved = other.appendingPathComponent(".omnideck-recordings", isDirectory: true)
             if symbolic {
                 try fm.createSymbolicLink(at: reserved, withDestinationURL: fake)
             } else {
@@ -874,9 +874,9 @@ extension QCaptureTests {
         try await staticEnd(short, scratch: scratch)
         try await reorderedEnd(short, scratch: scratch)
         try await recordingLifecycle([short, long], scratch: scratch)
-        let root = scratch.appendingPathComponent(".quant-recordings", isDirectory: true)
+        let root = scratch.appendingPathComponent(".omnideck-recordings", isDirectory: true)
         let entries = try fm.contentsOfDirectory(atPath: root.path)
-        precondition(entries == [".quant-owner-v1"], "Unexpected recording sessions remain: \(entries)")
+        precondition(entries == [".omnideck-owner-v1"], "Unexpected recording sessions remain: \(entries)")
         try fm.removeItem(at: root)
 
         // Recreate the encoder after a stop and deliberately send unwanted sources.

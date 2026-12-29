@@ -13,7 +13,7 @@ enum MediaFormats {
     // bundle read fallible so an incomplete app can report the missing data.
     static let bundled = Result { () -> Table in
         guard let url = Bundle.main.url(forResource: "converter", withExtension: "json", subdirectory: "ui")
-        else { throw QError("Missing converter settings. Reinstall QUANT.") }
+        else { throw QError("Missing converter settings. Reinstall OmniDeck.") }
         return try JSONDecoder().decode(Table.self, from: Data(contentsOf: url))
     }
     private static let table = try? bundled.get()

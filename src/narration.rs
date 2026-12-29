@@ -1,8 +1,8 @@
 //! Record Voice: tune a microphone, then record narration to WAV for video editing.
 use super::*;
 use layout::{green, LINE, MUTED, RED, tr};
-pub use quant::narration_core::Settings;
-use quant::narration_core::{Chain, FRAME, MEASURE_SECS, RATE, Wav, db, tune};
+pub use omnideck::narration_core::Settings;
+use omnideck::narration_core::{Chain, FRAME, MEASURE_SECS, RATE, Wav, db, tune};
 use std::{collections::VecDeque, thread};
 
 #[derive(Default)]
@@ -246,7 +246,7 @@ impl Panel {
             if let Some(wav) = s.writer.take() {
                 s.saved = Some(wav.finish());
             } else {
-                let name = format!("QUANT Voice {}.wav", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
+                let name = format!("OmniDeck Voice {}.wav", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
                 let folder = folder.join("Voice");
                 match fs::create_dir_all(&folder).and_then(|_| Wav::create(folder.join(name))) {
                     Ok(wav) => {

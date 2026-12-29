@@ -3,7 +3,7 @@ import SwiftUI
 
 struct MacPreferences: View {
     @ObservedObject var model: MacWorkspace
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var directory = Q.outputDirectory
@@ -102,7 +102,7 @@ struct MacPreferences: View {
             ForEach(AppHelper.all) { helper in
                 let exe = Q.executable(helper.id)
                 let bundled = exe?.path.hasPrefix(Bundle.main.bundleURL.path + "/") ?? false
-                let missing = helper.required ? String(localized: "Missing · Reinstall QUANT") : String(localized: "Not installed")
+                let missing = helper.required ? String(localized: "Missing · Reinstall OmniDeck") : String(localized: "Not installed")
                 toolStatus(helper.title, installed: exe != nil, status: exe == nil ? missing :
                            (bundled ? String(localized: "Bundled") : String(localized: "On this Mac")))
                     .help(exe?.path ?? missing)
@@ -134,7 +134,7 @@ struct MacPreferences: View {
     }
 
     private var about: some View {
-        Section("About QUANT") {
+        Section("About OmniDeck") {
             VStack(alignment: .leading, spacing: 6) {
                 Text("macOS \(Q.release) · Based on \(Q.base)").font(.headline)
                 Text("An independent macOS port of the open-source project by noqter and contributors. The Mac version uses the original catalog, icons and Rust conversion engine. Some tools work differently on macOS.")

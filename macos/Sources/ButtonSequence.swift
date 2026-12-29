@@ -183,7 +183,7 @@ private final class ButtonSequence: ObservableObject {
         guard let screen = NSScreen.main else { throw QError("No screen available for the Stop control.") }
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 356, height: 118),
                              styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        window.title = String(localized: "QUANT Auto clicker")
+        window.title = String(localized: "OmniDeck Auto clicker")
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = false
         window.becomesKeyOnlyIfNeeded = true
@@ -358,7 +358,7 @@ private struct ClickPanel: View {
                 Text("Hold Control to stop.").font(.caption).foregroundStyle(MacInk.hint)
             } else if !sequence.status.isEmpty {
                 Text(sequence.status).fixedSize(horizontal: false, vertical: true)
-                Button("Back to QUANT", action: sequence.edit)
+                Button("Back to OmniDeck", action: sequence.edit)
             } else {
                 ForEach(Array(sequence.buttons.enumerated()), id: \.element.id) { index, button in
                     Text("\(index + 1).  \(button.label)").lineLimit(1).help(button.label)
@@ -366,7 +366,7 @@ private struct ClickPanel: View {
                 Text("\(sequence.settings.summary(buttons: sequence.buttons.count)) · \(sequence.settings.interval) between clicks")
                     .foregroundStyle(MacInk.hint).font(.callout)
                 HStack {
-                    Button("Edit in QUANT", action: sequence.edit)
+                    Button("Edit in OmniDeck", action: sequence.edit)
                     if sequence.canAdd {
                         Button("Add button") { sequence.begin(picking: true) }
                     }

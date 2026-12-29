@@ -1,4 +1,4 @@
-// Run with python3 macos/test.py QUANT.app --only PhoneTests. Pass an existing scratch directory.
+// Run with python3 macos/test.py OmniDeck.app --only PhoneTests. Pass an existing scratch directory.
 // All listeners and requests use IPv4 loopback. Text uses detached, in-memory items only.
 import AppKit
 import Darwin
@@ -163,7 +163,7 @@ private final class Fixture {
 
     func beginOffer(_ size: Int, name: String = "Text") throws -> FileHandle {
         try begin("offer", "POST", headers: [
-            "X-Quant-Code: 126450", "X-Quant-Name: " + name, "X-Quant-Size: \(size)"
+            "X-OmniDeck-Code: 126450", "X-OmniDeck-Name: " + name, "X-OmniDeck-Size: \(size)"
         ])
     }
 
@@ -340,9 +340,9 @@ struct PhoneTests {
             try check(try item.offer(data.count).status == 403, "Local refusal")
             let grant = try item.offer(data.count)
             try check(grant.status == 200 && !grant.text.isEmpty, "Explicit local grant")
-            let invalid = try item.request("upload", "POST", headers: ["X-Quant-Approval: invalid"], body: data)
+            let invalid = try item.request("upload", "POST", headers: ["X-OmniDeck-Approval: invalid"], body: data)
             try check(invalid.status == 400, "Wrong approval code")
-            let headers = ["X-Quant-Approval: " + grant.text]
+            let headers = ["X-OmniDeck-Approval: " + grant.text]
             try check(try item.request("upload", "POST", headers: headers, body: Data([1])).status == 400, "Exact approved size")
             try check(try item.request("upload", "POST", headers: headers, body: data).status == 200, "Approved text upload")
             try item.wait()
@@ -352,7 +352,7 @@ struct PhoneTests {
         do {
             let item = try Fixture(.receiveFile, decisions: [true])
             let grant = try item.offer(bytes.count, name: "partial.txt")
-            _ = try? item.request("upload", "POST", headers: ["X-Quant-Approval: " + grant.text],
+            _ = try? item.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + grant.text],
                                   body: bytes.prefix(32), declared: bytes.count)
             try item.wait()
             try check(!fm.fileExists(atPath: output.path) && item.file == nil, "Incomplete body leaves no output")
@@ -361,7 +361,7 @@ struct PhoneTests {
             let item = try Fixture(.receiveFile, decisions: [true])
             try check(try item.offer(PhoneTransfer.maxUpload + 1).status == 413, "File size limit")
             let grant = try item.offer(bytes.count, name: "..%2Ffolder%2Fsample.command")
-            let upload = try item.request("upload", "POST", headers: ["X-Quant-Approval: " + grant.text], body: bytes)
+            let upload = try item.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + grant.text], body: bytes)
             try item.wait()
             try check(upload.status == 200, "File upload. \(item.reason)")
             guard let saved = item.file else { throw QError("Missing file") }
@@ -424,7 +424,7 @@ struct PhoneTests {
         let bytes = payload()
         let item = try Fixture(.receiveFile, decisions: [true])
         let grant = try item.offer(bytes.count, name: name)
-        let result = try item.request("upload", "POST", headers: ["X-Quant-Approval: " + grant.text], body: bytes)
+        let result = try item.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + grant.text], body: bytes)
         try item.wait()
         try check(result.status == 200 && item.offers.first?.name == name, "Approval shows the complete name")
         guard let file = item.file else { throw QError("Missing long-name upload") }
@@ -437,7 +437,7 @@ struct PhoneTests {
         let unusual = try Fixture(.receiveFile, decisions: [true])
         let doubleSuffix = String(repeating: "a", count: 176) + ".txt.example"
         let token = try unusual.offer(1, name: doubleSuffix)
-        let upload = try unusual.request("upload", "POST", headers: ["X-Quant-Approval: " + token.text], body: Data([3]))
+        let upload = try unusual.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + token.text], body: Data([3]))
         try unusual.wait()
         try check(upload.status == 200 && unusual.file?.pathExtension == "download", "Use the final extension only")
 
@@ -445,7 +445,7 @@ struct PhoneTests {
         try check(try empty.offer(0, name: "empty.txt").status == 403, "Empty file still requires consent")
         let approval = try empty.offer(0, name: "empty.txt")
         try check(approval.status == 200, "Approve an empty file")
-        let reply = try empty.request("upload", "POST", headers: ["X-Quant-Approval: " + approval.text])
+        let reply = try empty.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + approval.text])
         try empty.wait()
         guard let saved = empty.file else { throw QError("Missing approved empty file") }
         try check(try Data(contentsOf: saved).isEmpty, "Save an approved zero-byte file")
@@ -485,7 +485,7 @@ struct PhoneTests {
         let grant = try item.offer(4)
         try check(grant.status == 200, "Grant a short-lived approval")
         Thread.sleep(forTimeInterval: 0.46)
-        let stale = try item.request("upload", "POST", headers: ["X-Quant-Approval: " + grant.text], body: Data("late".utf8))
+        let stale = try item.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + grant.text], body: Data("late".utf8))
         try check(stale.status == 400, "Expired grant cannot upload")
         try check(try item.offer(4).status == 403, "An expired grant releases the slot immediately")
         try item.wait(stop: true)
@@ -494,7 +494,7 @@ struct PhoneTests {
             let limits = cancel ? PhoneTimeouts() : PhoneTimeouts(inactivity: 0.3)
             let phone = try Fixture(.receiveFile, decisions: [true], timeouts: limits)
             let grant = try phone.offer(500_000, name: "unfinished.txt")
-            let socket = try phone.begin("upload", "POST", headers: ["X-Quant-Approval: " + grant.text],
+            let socket = try phone.begin("upload", "POST", headers: ["X-OmniDeck-Approval: " + grant.text],
                                          body: Data(repeating: 21, count: 64_000), declared: 500_000)
             defer { try? socket.close() }
             try phone.waitForProgress()
@@ -603,7 +603,7 @@ struct PhoneTests {
             payloads[0] === 'first\\r\\nsecond' && payloads[1] === 'edited'
             """)
         let approval = try pasted.offer(raw.count)
-        let uploaded = try pasted.request("upload", "POST", headers: ["X-Quant-Approval: " + approval.text], body: raw)
+        let uploaded = try pasted.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + approval.text], body: raw)
         try pasted.wait()
         let copy = NSPasteboardItem()
         try check(uploaded.status == 200 && copy.setString(pasted.text ?? "", forType: .string)
@@ -612,7 +612,7 @@ struct PhoneTests {
         let incoming = try Fixture(.receiveText, decisions: [true])
         try check(try incoming.offer(0).status == 413, "Empty text is not an empty file")
         let grant = try incoming.offer(bytes.count)
-        let response = try incoming.request("upload", "POST", headers: ["X-Quant-Approval: " + grant.text], body: bytes)
+        let response = try incoming.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + grant.text], body: bytes)
         try incoming.wait()
         guard response.status == 200, let received = incoming.text else { throw QError("Missing approved text") }
         let destination = NSPasteboardItem()
@@ -621,7 +621,7 @@ struct PhoneTests {
         let malformed = try Fixture(.receiveText, decisions: [true])
         let invalid = Data([0xc3, 0x28])
         let token = try malformed.offer(invalid.count)
-        let refused = try malformed.request("upload", "POST", headers: ["X-Quant-Approval: " + token.text], body: invalid)
+        let refused = try malformed.request("upload", "POST", headers: ["X-OmniDeck-Approval: " + token.text], body: invalid)
         try malformed.wait()
         try check(refused.status == 400 && malformed.text == nil, "Invalid UTF-8 rejected")
         print("clipboard: \(bytes.count) UTF-8 bytes, detached items, HTML escaping, frozen snapshot, invalid UTF-8 rejection and expiry passed")

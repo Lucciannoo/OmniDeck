@@ -9,7 +9,7 @@ enum QVisionText {
     // work serial and separate from the task owning the staging directory.
     private static let recognitionQueue: OperationQueue = {
         let queue = OperationQueue()
-        queue.name = "QUANT.OCR"
+        queue.name = "OmniDeck.OCR"
         queue.qualityOfService = .userInitiated
         queue.maxConcurrentOperationCount = 1
         return queue
@@ -28,7 +28,7 @@ enum QVisionText {
     }()
 
     static var translationHint: String {
-        String(localized: "Rosetta limits text recognition to fewer languages. For better accuracy, run QUANT natively on Apple silicon.")
+        String(localized: "Rosetta limits text recognition to fewer languages. For better accuracy, run OmniDeck natively on Apple silicon.")
     }
 
     private static func makeRequest() -> VNRecognizeTextRequest {

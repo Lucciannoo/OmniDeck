@@ -40,7 +40,7 @@ if __name__ == "__main__":
     html = (mac.parent / "ui/mobile.html").read_text(encoding="utf-8")
     # Match the shared Czech/English t(...) pairs and any Mac-only label(...).
     phrases = re.findall(r"\b(?:t\('(?:\\.|[^'\\])*',\s*|label\()'((?:\\.|[^'\\])*)'\)", html)
-    if not phrases or html.count("/*__QUANT_HOST__*/") != 1:
+    if not phrases or html.count("/*__OMNIDECK_HOST__*/") != 1:
         raise SystemExit("Check the shared phone template.")
     for key in phrases:
         if not phone.get(key.replace(r"\n", "\n"), "").strip():

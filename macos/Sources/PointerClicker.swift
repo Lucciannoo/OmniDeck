@@ -25,7 +25,7 @@ final class PointerClicker: NSObject, ObservableObject {
     func start(rate: ClickRate, limit: Int?) {
         guard !busy else { return }
         guard limit.map({ $0 > 0 }) ?? true else { status = String(localized: "Enter a positive click count."); return }
-        guard QInputAccess.pointer.granted else { status = String(localized: "Allow QUANT to control the pointer in System Settings."); return }
+        guard QInputAccess.pointer.granted else { status = String(localized: "Allow OmniDeck to control the pointer in System Settings."); return }
         guard let screen = NSScreen.main else { status = String(localized: "No display available."); return }
         busy = true
         showPanel(on: screen)
@@ -154,7 +154,7 @@ final class PointerClicker: NSObject, ObservableObject {
     private func showPanel(on screen: NSScreen) {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 364, height: 68),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = String(localized: "QUANT Auto clicker")
+        panel.title = String(localized: "OmniDeck Auto clicker")
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.level = .floating

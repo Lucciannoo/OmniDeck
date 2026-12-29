@@ -1,9 +1,9 @@
-# QUANT on Linux (beta)
+# OmniDeck on Linux (beta)
 
 The Linux build shares the tool catalog (`ui/*.json`), icons, conversion
 engine, library and duplicate finder with the Windows application. It has its
 own native egui front-end in `src/linux_app.rs` and is a separate binary,
-`quant-linux`, so the Windows sources stay as they are.
+`omnideck-linux`, so the Windows sources stay as they are.
 
 All tools except Anti screen share have a Linux implementation. Some depend on what the desktop
 allows; see [Limits](#limits).
@@ -23,19 +23,16 @@ Requirements:
 - runtime tools, see below
 
 ```sh
-cargo build --release --bin quant-linux
-./target/release/quant-linux
+cargo build --release --bin omnideck-linux
+./target/release/omnideck-linux
 ```
 
-Name `quant-linux` to build just the Linux application and keep the path used by the packaging scripts.
+Name `omnideck-linux` to build just the Linux application and keep the path used by the packaging scripts.
 
 ### AppImage
 
-Ready-made: [QUANT-Linux-x86_64.AppImage](https://github.com/noqter/QUANT/releases/latest/download/QUANT-Linux-x86_64.AppImage).
-Make it executable with `chmod +x` and run it.
-
 [`packaging/linux/build-appimage.sh`](../packaging/linux/build-appimage.sh)
-writes `dist/QUANT-<version>-x86_64.AppImage`. It needs
+writes `dist/OmniDeck-<version>-x86_64.AppImage`. It needs
 [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) on `PATH` or in
 `$LINUXDEPLOY`. The Linux workflow builds it on Ubuntu 22.04 (glibc 2.35) and
 uploads it as an artifact. The AppImage holds only the app; the runtime tools
@@ -48,7 +45,7 @@ below come from the system.
 
 ```sh
 cargo test --lib
-cargo test --bin quant-linux
+cargo test --bin omnideck-linux
 ```
 
 `tests::pictures` needs ONNX Runtime and `u2netp.onnx`. Tests that touch real
@@ -61,7 +58,7 @@ Auto clicker, Remote Touchpad and the global shortcuts use `uinput` and
 
 ```sh
 sudo usermod -aG input "$USER"
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/70-quant-uinput.rules
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/70-omnideck-uinput.rules
 sudo modprobe uinput
 sudo udevadm control --reload
 sudo udevadm trigger /dev/uinput
@@ -74,7 +71,7 @@ keyboard on the machine, so skip this if you do not need those tools.
 
 The engine looks for tools in the `tools` folder next to the executable (or in
 the repository `tools` folder when running from `target/`), then in
-`~/.local/share/QUANT/tools`, which is the place to use with the AppImage, and
+`~/.local/share/OmniDeck/tools`, which is the place to use with the AppImage, and
 falls back to programs on `PATH`. The Windows `.exe` names from the catalog map to Linux
 names automatically.
 
@@ -92,16 +89,16 @@ names automatically.
 | `curl` | Internet speed, Voice Split model download | `curl` |
 | `nft`, `pkexec` | Limiter | `nftables` and `polkit` |
 | `libonnxruntime.so` | Remove background, Voice Split | official [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) Linux x64 build (1.20.1 tested), copy to `tools/libonnxruntime.so` |
-| `u2netp.onnx` | Remove background | from the QUANT release archive or the [rembg](https://github.com/danielgatis/rembg/releases) `u2netp.onnx`, copy to `tools/u2netp.onnx` |
+| `u2netp.onnx` | Remove background | from the OmniDeck release archive or the [rembg](https://github.com/danielgatis/rembg/releases) `u2netp.onnx`, copy to `tools/u2netp.onnx` |
 
 `tools/*` binaries and models are ignored by git (only the license texts are
 tracked), matching the Windows layout. Voice Split downloads its Spleeter
-models on first use into `~/.cache/QUANT/Models` and verifies their SHA-256.
+models on first use into `~/.cache/OmniDeck/Models` and verifies their SHA-256.
 
 Check the setup without opening a window:
 
 ```sh
-./target/release/quant-linux --check-package
+./target/release/omnideck-linux --check-package
 ```
 
 ## Command line
@@ -117,16 +114,16 @@ Check the setup without opening a window:
 Examples:
 
 ```sh
-quant-linux --run resize photo.png 160
-quant-linux --run ytvideo "https://youtu.be/…" 720
-quant-linux --run case "hello" ABC
-quant-linux --run duplicate ~/Pictures
+omnideck-linux --run resize photo.png 160
+omnideck-linux --run ytvideo "https://youtu.be/…" 720
+omnideck-linux --run case "hello" ABC
+omnideck-linux --run duplicate ~/Pictures
 ```
 
 Global shortcuts need the input access described below. Without it, bind
-`quant-linux --trigger clip` in the desktop's own shortcut settings.
+`omnideck-linux --trigger clip` in the desktop's own shortcut settings.
 
-Results are saved to the output folder (`~/QUANT` by default), sorted into the
+Results are saved to the output folder (`~/OmniDeck` by default), sorted into the
 same `Videos`, `Images`, `Audio`, … subfolders as on Windows.
 
 ## Available tools (100)
@@ -162,7 +159,7 @@ them to the freedesktop trash.
   text both ways with the desktop clipboard. The bridge listens on a private
   LAN address on an ephemeral HTTPS port (or port **47658** when "Reuse link"
   is enabled), so allow that port in your firewall if one is active. A custom
-  TLS pair can be placed in `$XDG_CONFIG_HOME/QUANT/mobile-cert.pem` and
+  TLS pair can be placed in `$XDG_CONFIG_HOME/OmniDeck/mobile-cert.pem` and
   `mobile-key.pem`; otherwise a temporary certificate is generated per session.
 - **Restore** lists block devices from `/sys/class/block` and `/proc/mounts`,
   refuses a destination on the same mounted filesystem as the source, and
@@ -179,7 +176,7 @@ them to the freedesktop trash.
   Windows; translation uses the bundled Node helper `ui/translate.cjs`.
   Images stay on the PC; only recognized text is sent to Google after consent.
   Live mode refreshes the selected region roughly every 650 ms and shows the
-  translated text in QUANT and as subtitles floating above other windows. The
+  translated text in OmniDeck and as subtitles floating above other windows. The
   subtitles let clicks through and can be switched off before going live; see
   [Floating subtitles](#floating-subtitles).
 - **Record Voice** captures through ALSA/`cpal` with the same DSP chain as
@@ -188,7 +185,7 @@ them to the freedesktop trash.
   invocation is used.
 - **Auto Sorter** stores rules and per-profile settings in the shared
   preferences file and keeps its undo history in
-  `$XDG_CONFIG_HOME/QUANT/sorter-history.json`. It reads the XDG user folders
+  `$XDG_CONFIG_HOME/OmniDeck/sorter-history.json`. It reads the XDG user folders
   (`Desktop`, `Downloads`, …) and compares files by device/inode/mtime.
 - **Disk map** scans without following symlinks and moves to the freedesktop
   trash while protecting system directories and the home/config/executable
@@ -209,7 +206,7 @@ them to the freedesktop trash.
   like any other monitor of the desktop. Hyprland and sway add it directly and
   its pictures come through `wlr-screencopy`. KDE Plasma and GNOME add it
   through the ScreenCast portal and ask first. The new monitor is removed when
-  the tool stops, and also when QUANT exits, crashes or is killed.
+  the tool stops, and also when OmniDeck exits, crashes or is killed.
 - **Auto clicker** picks its points on a screenshot. Esc or F6 stops it, and it
   does not start when it cannot read a keyboard to see those keys.
 - **Display colour** has two parts, tone curves and digital vibrance:
@@ -222,8 +219,8 @@ them to the freedesktop trash.
   | KDE Plasma 6 (Wayland) | an ICC profile set with `kscreen-doctor` | the same profile |
   | X11 | RandR gamma | the driver's `CTM` property, or `nvidia-settings` |
 
-  Everything returns when QUANT ends, also after a crash: a small second
-  process (`quant-linux --display-guard`) runs while colours are on and puts
+  Everything returns when OmniDeck ends, also after a crash: a small second
+  process (`omnideck-linux --display-guard`) runs while colours are on and puts
   back what was there. It leaves alone what another app or you changed since.
   On Hyprland the shader is set again after a reload of the configuration.
 - **Uninstaller** removes desktop apps through pacman, apt, dnf, zypper or
@@ -233,15 +230,15 @@ them to the freedesktop trash.
   helper started through `pkexec` finds the app's local ports and adds nftables
   tables for them. Uploads are limited on the network interfaces (kernel 5.16 or
   newer; older systems use the output hook, where calls may see send errors).
-  The tables are removed when the limit is switched off, the app or QUANT exits,
+  The tables are removed when the limit is switched off, the app or OmniDeck exits,
   or the helper is killed.
 - **Tray icon** uses StatusNotifierItem, which Waybar (module `tray`), KDE Plasma
   and most panels show; GNOME needs the AppIndicator extension. A click opens the
   window and the menu has Open, Save clip, Screenshot, Output and Quit. While a
-  panel shows the icon, closing the window leaves QUANT running with its
+  panel shows the icon, closing the window leaves OmniDeck running with its
   recording, clips and limiter; this can be switched off in Settings. Without
   such a panel closing the window quits, and if the panel disappears for 10
-  seconds the window comes back. Starting QUANT again also opens the running one.
+  seconds the window comes back. Starting OmniDeck again also opens the running one.
 
 ### Floating subtitles
 
@@ -250,7 +247,7 @@ them to the freedesktop trash.
 | Hyprland, Sway and other wlroots-style compositors, KDE Plasma and COSMIC on Wayland | a layer-shell surface on the overlay layer, above fullscreen windows |
 | X11 | a window outside the window manager's control; it is see-through when a compositor runs |
 | GNOME on Wayland | the same X11 window through XWayland, because GNOME has no layer-shell |
-| No layer-shell and no XWayland | not shown; QUANT says so and keeps the translation in its own window |
+| No layer-shell and no XWayland | not shown; OmniDeck says so and keeps the translation in its own window |
 
 - Linux cannot keep a window out of screenshots, so the subtitles go to a strip
   outside the selected region: the bottom of the screen, else the top, else
@@ -261,7 +258,7 @@ them to the freedesktop trash.
   long text keeps its newest part. Arabic, Hebrew and other right-to-left
   languages need a font that has their letters, such as Noto Sans Arabic.
 - After a monitor change they disappear until you capture the screen again.
-- The surface is called `quant-captions`, for compositor layer rules.
+- The surface is called `omnideck-captions`, for compositor layer rules.
 
 
 ## Limits
@@ -274,10 +271,10 @@ them to the freedesktop trash.
     `render:direct_scanout` on (it is off by default). A screen shader of your
     own stays, and vibrance is off while it is set.
   - Hyprland and Sway give the curves to one app at a time, so gammastep or
-    wlsunset must be closed first. hyprsunset works together with QUANT.
+    wlsunset must be closed first. hyprsunset works together with OmniDeck.
   - KDE needs `kscreen-doctor` (package `libkscreen`, on Ubuntu
     `libkscreen-bin`) and ignores the profile while HDR is on. A profile of
-    your own is replaced while QUANT runs and returns afterwards.
+    your own is replaced while OmniDeck runs and returns afterwards.
 - Virtual Display adds a new monitor only on Hyprland, sway, KDE Plasma and
   GNOME (Wayland). On X11 and other compositors it only shows an existing
   monitor. KDE Plasma picks the size itself. Accept its dialog with the mouse:
@@ -288,25 +285,25 @@ them to the freedesktop trash.
 
 ## Linux integration
 
-- Preferences: `$XDG_CONFIG_HOME/QUANT/preferences.json` (default
-  `~/.config/QUANT`), compatible JSON layout with per-tool options and
+- Preferences: `$XDG_CONFIG_HOME/OmniDeck/preferences.json` (default
+  `~/.config/OmniDeck`), compatible JSON layout with per-tool options and
   favourites.
-- Cache: `$XDG_CACHE_HOME/QUANT` (default `~/.cache/QUANT`) for thumbnails and
+- Cache: `$XDG_CACHE_HOME/OmniDeck` (default `~/.cache/OmniDeck`) for thumbnails and
   ONNX models.
-- Output folder: `~/QUANT` by default, editable in Settings.
+- Output folder: `~/OmniDeck` by default, editable in Settings.
 - Trash uses the freedesktop.org home trash specification
   (`~/.local/share/Trash/files` + `info/*.trashinfo`), including a copy
   fallback when the source is on another filesystem.
 - Opening files/folders uses `xdg-open`; copying a file path puts a `file://`
   URI on the clipboard.
-- Auto Sorter history: `$XDG_CONFIG_HOME/QUANT/sorter-history.json`.
+- Auto Sorter history: `$XDG_CONFIG_HOME/OmniDeck/sorter-history.json`.
 - Microphone capture uses ALSA via `cpal`; audio devices are listed from the
   ALSA/PipeWire/PulseAudio plugins and the selected device id is stored in
   preferences.
 - Phone transfer listens on fixed TCP port `27843` (open it in the firewall);
   File link, Virtual Camera and Universal Clipboard invoke `node` from `tools/`
   or `PATH`.
-- Virtual Camera/Universal Clipboard certificates: `$XDG_CONFIG_HOME/QUANT/mobile-cert.pem`
+- Virtual Camera/Universal Clipboard certificates: `$XDG_CONFIG_HOME/OmniDeck/mobile-cert.pem`
   and `mobile-key.pem` (optional; temporary certificate generated otherwise).
 - Restore uses `photorec` from `testdisk` and `pkexec`; recovered files are
   written to the chosen destination folder's `recup_dir.*`.
@@ -319,7 +316,7 @@ them to the freedesktop trash.
 | Path | Role |
 | --- | --- |
 | `src/main.rs` and its modules | Windows application, unchanged |
-| `src/linux_main.rs` | Entry point of `quant-linux`; an empty stub on Windows |
+| `src/linux_main.rs` | Entry point of `omnideck-linux`; an empty stub on Windows |
 | `src/linux_app.rs` | Linux egui front-end, CLI helpers and UI tests |
 | `src/linux/*.rs` | Linux tool modules included by `linux_app.rs`, including floating subtitles in `caption*.rs` |
 | `packaging/linux` | Desktop entry and AppImage script |

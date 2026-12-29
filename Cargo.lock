@@ -2622,6 +2622,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "omnideck"
+version = "1.26.0"
+dependencies = [
+ "ab_glyph",
+ "arboard",
+ "base64",
+ "cc",
+ "chrono",
+ "cosmic-text",
+ "cpal",
+ "eframe",
+ "global-hotkey",
+ "httparse",
+ "if-addrs",
+ "image",
+ "ksni",
+ "libc",
+ "nnnoiseless",
+ "ort",
+ "percent-encoding",
+ "qrcode",
+ "rand",
+ "raw-window-handle",
+ "rcgen",
+ "resvg",
+ "rfd",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "sha2",
+ "taffy",
+ "tempfile",
+ "tray-icon",
+ "url",
+ "uuid",
+ "wasapi",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+ "winit",
+ "winresource",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2946,54 +2994,6 @@ name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
-
-[[package]]
-name = "quant"
-version = "1.26.0"
-dependencies = [
- "ab_glyph",
- "arboard",
- "base64",
- "cc",
- "chrono",
- "cosmic-text",
- "cpal",
- "eframe",
- "global-hotkey",
- "httparse",
- "if-addrs",
- "image",
- "ksni",
- "libc",
- "nnnoiseless",
- "ort",
- "percent-encoding",
- "qrcode",
- "rand",
- "raw-window-handle",
- "rcgen",
- "resvg",
- "rfd",
- "rustfft",
- "serde",
- "serde_json",
- "sha2",
- "taffy",
- "tempfile",
- "tray-icon",
- "url",
- "uuid",
- "wasapi",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-wlr",
- "windows 0.62.2",
- "windows-sys 0.61.2",
- "winit",
- "winresource",
- "x11rb",
- "zbus",
-]
 
 [[package]]
 name = "quick-error"

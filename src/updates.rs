@@ -1,6 +1,13 @@
 use super::*;
 use layout::{green, PANEL, tr};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const RELEASES: &str = "https://github.com/Lucciannoo/OmniDeck/releases";
+const STAGE_PREFIX: &str = "OmniDeck-";
+// Only builds pinned to a publisher's public key can run the signed updater.
+const PUBLIC_KEY: Option<&str> = option_env!("OMNIDECK_UPDATE_PUBLIC_KEY");
+pub fn configured() -> bool {
+    PUBLIC_KEY.is_some_and(|key| !key.trim().is_empty())
+}
 #[derive(Default)]
 pub struct Panel {
     task: Option<(mpsc::Receiver<String>, bool)>,
@@ -18,7 +25,7 @@ pub struct Panel {
 /// What changed in this version, shown once after the update.
 const NEWS: [(&str, &str); 2] = [
     ("Klipy a nahrávání pokračují, i když hra přepne do celé obrazovky nebo z ní.", "Clips and recordings keep going when a game enters or leaves fullscreen."),
-    ("QUANT je nově i pro Mac jako alfa. Najdeš ho na GitHubu.", "QUANT is now on the Mac too, as an alpha. Get it on GitHub."),
+    ("OmniDeck ukládá vlastní nastavení a historii.", "OmniDeck keeps its own settings and history."),
 ];
 fn version(s: &str) -> Option<[u32; 3]> {
     let v = s.strip_prefix('v').unwrap_or(s);
@@ -36,16 +43,18 @@ fn version(s: &str) -> Option<[u32; 3]> {
 fn feed() -> std::process::Command {
     let mut cmd = engine::hidden(std::process::Command::new(engine::tools().join("node.exe")));
     cmd.args(["-e", include_str!("../ui/update.cjs")])
+        .env("OMNIDECK_UPDATE_PUBLIC_KEY", PUBLIC_KEY.unwrap_or_default())
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_PATH");
     cmd
 }
+fn valid_stage(name: &str) -> bool {
+    name.strip_prefix(STAGE_PREFIX)
+        .is_some_and(|s| s.len() == 6 && s.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
 pub fn clear_staged() {
     let name: String = read("update-stage");
-    if name.len() != 12
-        || !name.starts_with("QUANT-")
-        || !name[6..].bytes().all(|c| c.is_ascii_alphanumeric())
-    {
+    if !valid_stage(&name) {
         return;
     }
     let path = std::env::temp_dir().join(name);
@@ -55,7 +64,7 @@ pub fn clear_staged() {
     }) {
         return;
     }
-    for file in ["QUANT-Setup.exe", "QUANT-Setup.msi"] {
+    for file in ["OmniDeck-Setup.exe", "OmniDeck-Setup.msi"] {
         let _ = fs::remove_file(path.join(file));
     }
     if fs::remove_dir(path).is_ok() {
@@ -64,7 +73,9 @@ pub fn clear_staged() {
 }
 impl Panel {
     pub fn status(&self, en: bool) -> &'static str {
-        if self.task.is_some() {
+        if !configured() {
+            tr(en, "Vydání na GitHubu", "View releases")
+        } else if self.task.is_some() {
             tr(en, "Kontroluji…", "Checking…")
         } else if version(&self.dismissed) > version(VERSION) {
             tr(en, "Aktualizace", "Update available")
@@ -81,7 +92,7 @@ impl Panel {
         std::thread::spawn(move || {
             use std::io::BufRead;
             let run = || -> Option<tempfile::TempDir> {
-                let temp = tempfile::Builder::new().prefix("QUANT-").tempdir().ok()?;
+                let temp = tempfile::Builder::new().prefix(STAGE_PREFIX).tempdir().ok()?;
                 let mut child = feed()
                     .arg(tag)
                     .arg(temp.path())
@@ -98,8 +109,8 @@ impl Panel {
                     }
                 }
                 (child.wait().ok()?.success()
-                    && temp.path().join("QUANT-Setup.exe").is_file()
-                    && temp.path().join("QUANT-Setup.msi").is_file())
+                    && temp.path().join("OmniDeck-Setup.exe").is_file()
+                    && temp.path().join("OmniDeck-Setup.msi").is_file())
                 .then_some(temp)
             };
             let _ = tx.send(run());
@@ -107,6 +118,12 @@ impl Panel {
         });
     }
     pub fn check(&mut self, ctx: Context, manual: bool) {
+        if !configured() {
+            if manual {
+                ctx.open_url(OpenUrl::new_tab(RELEASES));
+            }
+            return;
+        }
         if let Some((_, m)) = &mut self.task {
             *m |= manual;
             return;
@@ -131,7 +148,7 @@ impl Panel {
         }
         if self.updated {
             let t = |a, b| tr(en, a, b);
-            let modal = Modal::new(Id::new("quant-updated"))
+            let modal = Modal::new(Id::new("omnideck-updated"))
                 .frame(Frame::new().fill(PANEL).corner_radius(13).inner_margin(18))
                 .show(ctx, |ui| {
                     let screen = ui.ctx().screen_rect().size();
@@ -141,7 +158,7 @@ impl Panel {
                         ui.heading(format!("{} {VERSION}", t("Aktualizováno na", "Updated to")));
                     });
                     ui.add_space(4.);
-                    ui.label(t("QUANT je nainstalovaný a běží. Co je nového:", "QUANT is installed and running. What's new:"));
+                    ui.label(t("OmniDeck je nainstalovaný a běží. Co je nového:", "OmniDeck is installed and running. What's new:"));
                     ui.add_space(6.);
                     ScrollArea::vertical().max_height(screen.y - 170.).show(ui, |ui| {
                         for (cs, en_) in NEWS {
@@ -171,7 +188,7 @@ impl Panel {
             }
         }
         if !busy && let Some(temp) = self.ready.take() {
-            let exe = temp.path().join("QUANT-Setup.exe");
+            let exe = temp.path().join("OmniDeck-Setup.exe");
             if std::process::Command::new(exe)
                 .current_dir(temp.path())
                 .args(["/passive", "/norestart"])
@@ -189,7 +206,7 @@ impl Panel {
             }
             self.failed = true;
         }
-        if auto && self.message.is_none() {
+        if configured() && auto && self.message.is_none() {
             let period = Duration::from_secs(86400);
             if self.last.is_none_or(|t| t.elapsed() >= period) {
                 self.check(ctx.clone(), false)
@@ -216,14 +233,14 @@ impl Panel {
         let newer = version(&tag) > version(VERSION);
         let error = version(&tag).is_none();
         let mut close = false;
-        let modal = Modal::new(Id::new("quant-update"))
+        let modal = Modal::new(Id::new("omnideck-update"))
             .frame(Frame::new().fill(PANEL).corner_radius(13).inner_margin(16))
             .show(ctx, |ui| {
                 ui.set_width(290.);
                 ui.heading(if newer {
-                    format!("QUANT {tag}")
+                    format!("OmniDeck {tag}")
                 } else {
-                    format!("QUANT {VERSION}")
+                    format!("OmniDeck {VERSION}")
                 });
                 ui.add_space(6.);
                 if self.transfer.is_some(){
@@ -237,8 +254,8 @@ impl Panel {
                     t("Nejdřív dokonči nahrávání nebo probíhající úlohu.","Finish recording or the active task first.")
                 }else if newer {
                     t(
-                        "QUANT stáhne a ověří instalátor, zavře se a nainstaluje novou verzi. Pak se sám znovu otevře a ukáže, co je nového. Neuložená historie klipů se vymaže.",
-                        "QUANT will download and verify the installer, close and install the new version. Then it reopens on its own and shows what's new. Unsaved clip history will be lost.",
+                        "OmniDeck stáhne a ověří instalátor, zavře se a nainstaluje novou verzi. Pak se sám znovu otevře a ukáže, co je nového. Neuložená historie klipů se vymaže.",
+                        "OmniDeck will download and verify the installer, close and install the new version. Then it reopens on its own and shows what's new. Unsaved clip history will be lost.",
                     )
                 } else if error {
                     t(
@@ -263,10 +280,7 @@ impl Panel {
                         self.download(tag.clone(),ctx.clone());
                     }
                     if error || self.failed {
-                        ui.hyperlink_to(
-                            "GitHub Releases",
-                            "https://github.com/noqter/QUANT/releases/latest",
-                        );
+                        ui.hyperlink_to("GitHub Releases", RELEASES);
                     }
                     close |= ui
                         .button(if newer { t("Později", "Later") } else { "OK" })
@@ -279,6 +293,13 @@ impl Panel {
             self.dismissed = tag;
             self.message = None;
         }
+    }
+}
+#[test]
+fn stage_is_scoped_to_omnideck() {
+    assert!(valid_stage("OmniDeck-A92Efm"));
+    for bad in ["OmniDeck-", "other-A92Efm", "OmniDeck-../abc", "OmniDeck-1234567", "aééééééé"] {
+        assert!(!valid_stage(bad));
     }
 }
 #[test]

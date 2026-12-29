@@ -54,7 +54,7 @@ struct MicNarration: Encodable {
         let file = stage.workspace.appendingPathComponent("speech.wav")
         let take = try MicNarration(input: input, output: file)
         do {
-            _ = try await Q.run("quant-mac-engine", ["--clean-narration"], input: JSONEncoder().encode(take))
+            _ = try await Q.run("omnideck-mac-engine", ["--clean-narration"], input: JSONEncoder().encode(take))
             try Task.checkCancellation()
             try MicWAV.verify(file, frames: take.frames, channels: 1)
         } catch {

@@ -84,7 +84,7 @@ struct ToolCatalog {
 
     init(data: Data) throws {
         tools = try JSONDecoder().decode([MacTool].self, from: data).filter { $0.disabled != true }
-        guard !tools.isEmpty else { throw QError("The QUANT tool catalog is empty.") }
+        guard !tools.isEmpty else { throw QError("The OmniDeck tool catalog is empty.") }
         var entries = [String: MacTool]()
         for tool in tools {
             guard !tool.id.isEmpty, entries.updateValue(tool, forKey: tool.id) == nil else {
@@ -101,7 +101,7 @@ struct ToolCatalog {
             }
             guard Set(tool.keys) == Set(tool.options?.keys.map { $0 } ?? []),
                   tool.options == nil && tool.number == nil || tool.accepts(tool.opt ?? "") else {
-                throw QError("Check choices and default for \(tool.id) in the QUANT catalog.")
+                throw QError("Check choices and default for \(tool.id) in the OmniDeck catalog.")
             }
         }
         byID = entries

@@ -1,4 +1,4 @@
-// Run with python3 macos/test.py QUANT.app --only ColorsTests. The sole argument is an existing scratch directory.
+// Run with python3 macos/test.py OmniDeck.app --only ColorsTests. The sole argument is an existing scratch directory.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -394,8 +394,8 @@ import UniformTypeIdentifiers
         let cases: [(QColorOutput, String, String)] = [
             (.color(a), "#0B32CF", ":root {\n  --color: #0B32CF;\n}"),
             (.shades(a), ramp.joined(separator: "\n"), ":root {\n\(lines)\n}"),
-            (.contrast(a, b), "#0B32CF\n#BA1B6C", ".quant-text {\n  color: #0B32CF;\n  background-color: #BA1B6C;\n}"),
-            (.gradient(a, b, angle: 273), "#0B32CF\n#BA1B6C", ".quant-gradient {\n  background: \(gradient);\n}"),
+            (.contrast(a, b), "#0B32CF\n#BA1B6C", ".omnideck-text {\n  color: #0B32CF;\n  background-color: #BA1B6C;\n}"),
+            (.gradient(a, b, angle: 273), "#0B32CF\n#BA1B6C", ".omnideck-gradient {\n  background: \(gradient);\n}"),
             (.palette([b, a]), "#BA1B6C\n#0B32CF", ":root {\n  --palette-1: #BA1B6C;\n  --palette-2: #0B32CF;\n}")
         ]
         for (result, hex, css) in cases {

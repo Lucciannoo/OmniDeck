@@ -6,7 +6,7 @@ use super::{
     ramps::{Crtcs, Ramp},
     vibrance::{matrix, saturation},
 };
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use x11rb::{
@@ -211,7 +211,7 @@ impl Way {
     }
 }
 
-/// The step of the guard. It leaves a value that QUANT did not set.
+/// The step of the guard. It leaves a value that OmniDeck did not set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Undo {
     way: Way,

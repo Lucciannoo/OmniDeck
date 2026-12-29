@@ -66,7 +66,7 @@ struct MixerPanel: View {
                             Button("Stop all") { reset() }
                         }
                     }
-                    Text("Play audio, then choose Mix for each app. macOS may ask to allow system audio recording. QUANT processes only the selected app’s output and saves no audio.")
+                    Text("Play audio, then choose Mix for each app. macOS may ask to allow system audio recording. OmniDeck processes only the selected app’s output and saves no audio.")
                     Text("The original volume returns when you stop, switch outputs or users, leave this tool or put your Mac to sleep. Muted apps may play again.")
                         .foregroundStyle(MacInk.hint)
                 }
@@ -109,7 +109,7 @@ struct MixerPanel: View {
                             if let signal = source.signal {
                                 MixerControls(signal: signal, app: source.name).id(ObjectIdentifier(signal))
                                 if source.awaitingSignal {
-                                    Text("No incoming audio for 2 seconds. If you expect sound, check playback and QUANT’s system audio recording permission.")
+                                    Text("No incoming audio for 2 seconds. If you expect sound, check playback and OmniDeck’s system audio recording permission.")
                                         .font(.callout).foregroundStyle(MacInk.hint)
                                 }
                             }
@@ -156,7 +156,7 @@ struct MixerPanel: View {
             if command == .scan { reset() }
             let audioFailure = error is AudioHardwareError || (error as NSError).domain == NSOSStatusErrorDomain
             notice = audioFailure
-                ? String(localized: "Core Audio could not open this mix. Check the output and QUANT’s system audio recording permission. \(error.localizedDescription)")
+                ? String(localized: "Core Audio could not open this mix. Check the output and OmniDeck’s system audio recording permission. \(error.localizedDescription)")
                 : error.localizedDescription
         }
         if !Task.isCancelled && action == command { action = .scan }

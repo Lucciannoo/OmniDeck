@@ -65,7 +65,7 @@ private struct RecoveryInspector: View {
             Button("Move to Trash", role: .destructive) { trash(app) }
             Button("Cancel", role: .cancel) {}
         } message: { app in
-            Text("QUANT will move this app and its contents to the Trash. Related files in ~/Library will stay in place.\n\n\(app.url.path)")
+            Text("OmniDeck will move this app and its contents to the Trash. Related files in ~/Library will stay in place.\n\n\(app.url.path)")
         }
     }
 
@@ -184,7 +184,7 @@ private struct RecoveryCopies: View {
             }
             selection
             if sources.isEmpty {
-                Text("QUANT can’t recover permanently deleted files without a backup.")
+                Text("OmniDeck can’t recover permanently deleted files without a backup.")
                     .font(.callout).foregroundStyle(MacInk.hint)
             }
         }
@@ -365,7 +365,7 @@ private struct RecoveryCopies: View {
                         : String(localized: "\(copied) of \(sources.count) copied")
                     Text(cancelled ? String(localized: "Cancelled. \(summary)") : summary)
                 } else {
-                    Text("QUANT keeps the originals and adds a number if a name is taken.")
+                    Text("OmniDeck keeps the originals and adds a number if a name is taken.")
                         .font(.callout).foregroundStyle(MacInk.hint)
                         .fixedSize(horizontal: false, vertical: true)
                 }

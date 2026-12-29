@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the QUANT Mac fixtures against an existing app, without using live inputs."""
+"""Run the OmniDeck Mac fixtures against an existing app, without using live inputs."""
 import argparse
 import concurrent.futures
 import json
@@ -115,8 +115,8 @@ def check_phone_files(name, resources):
             if (resources / relative).read_bytes() == (ROOT / relative).read_bytes():
                 continue
         except OSError as error:
-            raise RuntimeError(f"Cannot read {relative}. Rebuild QUANT.app with macos/build.sh. {error}") from error
-        raise RuntimeError(f"Bundled {relative} differs from the checkout. Rebuild QUANT.app with macos/build.sh.")
+            raise RuntimeError(f"Cannot read {relative}. Rebuild OmniDeck.app with macos/build.sh. {error}") from error
+        raise RuntimeError(f"Bundled {relative} differs from the checkout. Rebuild OmniDeck.app with macos/build.sh.")
 
 def test_one(name, env, resources, temp, snapshots, ax_flag, layouts, thread_sanitizer):
     stamp = time.monotonic()
@@ -162,7 +162,7 @@ def test_one(name, env, resources, temp, snapshots, ax_flag, layouts, thread_san
     camera_video = name in ("CameraVideoTests", "CameraWebTests")
     if camera_video:
         files.add(temp / "Tests" / "CameraStreamTests.swift")
-    files = sorted(files - {sources / "QuantApp.swift"})
+    files = sorted(files - {sources / "OmniDeckApp.swift"})
     # As in build.sh, give the batch compiler and linker the same object paths.
     # Each suite has a private folder, even when it shares sources with others.
     objects = folder / "objects.json"
@@ -171,7 +171,7 @@ def test_one(name, env, resources, temp, snapshots, ax_flag, layouts, thread_san
     cmd = ["xcrun", "swiftc", "-D", ax_flag, "-swift-version", "5", "-target", TARGET,
            "-parse-as-library", "-enable-batch-mode", "-output-file-map", objects,
            "-j", "2"] + files + ["-o", target]
-    if env.get("QUANT_WARNINGS_AS_ERRORS") == "1":
+    if env.get("OMNIDECK_WARNINGS_AS_ERRORS") == "1":
         cmd.insert(2, "-warnings-as-errors")
     if camera_video:
         cmd[2:2] = ["-D", "CAMERA_VIDEO_TESTS"]
@@ -189,7 +189,7 @@ def test_one(name, env, resources, temp, snapshots, ax_flag, layouts, thread_san
         for file in expected.get(name, ()):
             relative = Path("ui", file)
             if (resources / relative).read_bytes() != (ROOT / relative).read_bytes():
-                raise RuntimeError(f"Bundled {relative} differs from the checkout. Rebuild QUANT.app.")
+                raise RuntimeError(f"Bundled {relative} differs from the checkout. Rebuild OmniDeck.app.")
         check_phone_files(name, resources)
         if sources / "Microphone.swift" in files:
             guard = folder / "MicEngineGuard.o"
@@ -222,7 +222,7 @@ def test_one(name, env, resources, temp, snapshots, ax_flag, layouts, thread_san
             for folder_name in ("de.lproj", "en.lproj"):
                 for file in (ROOT / "macos" / "Resources" / folder_name).glob("*.strings"):
                     if (resources / folder_name / file.name).read_bytes() != file.read_bytes():
-                        raise RuntimeError(f"Stale {folder_name}/{file.name}. Rebuild QUANT.app.")
+                        raise RuntimeError(f"Stale {folder_name}/{file.name}. Rebuild OmniDeck.app.")
                 (folder / folder_name).symlink_to(resources / folder_name)
         # Do not let a fixture load a real sorter journal, preferences or previous output.
         home = folder / "home"
@@ -257,7 +257,7 @@ def test_one(name, env, resources, temp, snapshots, ax_flag, layouts, thread_san
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", type=Path, nargs="?", help="QUANT.app built with macos/build.sh")
+    parser.add_argument("app", type=Path, nargs="?", help="OmniDeck.app built with macos/build.sh")
     parser.add_argument("--standalone", action="store_true",
                         help="Test local Swift logic without building the app. Covers " + ", ".join(STANDALONE_SUITES))
     parser.add_argument("--jobs", type=int, default=3)
@@ -284,7 +284,7 @@ def main():
         names = tuple(dict.fromkeys(args.only or STANDALONE_SUITES))
     else:
         if not args.app:
-            parser.error("Pass QUANT.app or use --standalone to run the Swift-only checks")
+            parser.error("Pass OmniDeck.app or use --standalone to run the Swift-only checks")
         names = tuple(dict.fromkeys(args.only or (EXTENDED_SUITES if args.extended else DEFAULT_SUITES)))
     if args.allow_optional and (not args.strict or not set(args.allow_optional) <= set(names)):
         parser.error("--allow-optional requires --strict and a selected suite")
@@ -302,14 +302,14 @@ def main():
         print("Standalone fixtures use the checkout. App packaging and helper binaries are outside this run.")
     else:
         resources = args.app.resolve() / "Contents" / "Resources"
-        if not (resources / "tools" / "quant-mac-engine").is_file(): parser.error("Build QUANT.app first")
+        if not (resources / "tools" / "omnideck-mac-engine").is_file(): parser.error("Build OmniDeck.app first")
         if not matching_build(resources, env):
             message = "App and checkout may differ. Rebuild with macos/build.sh before testing the bundled helpers."
             if args.strict: parser.error(message)
             print(f"Warning: {message}", file=sys.stderr)
     if args.snapshots: args.snapshots.mkdir(parents=True, exist_ok=True)
     records = []
-    with tempfile.TemporaryDirectory(prefix="quant-fixtures-") as directory:
+    with tempfile.TemporaryDirectory(prefix="omnideck-fixtures-") as directory:
         # All suites see the same version, even if an editor saves during compilation.
         shutil.copytree(SOURCES, Path(directory) / "Sources")
         shutil.copytree(SOURCES.parent / "Tests", Path(directory) / "Tests")

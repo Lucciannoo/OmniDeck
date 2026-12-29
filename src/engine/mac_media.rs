@@ -394,7 +394,7 @@ fn video_fields(
 }
 
 // Homebrew distributes FFmpeg with several different codec selections.
-// Prefer the existing QUANT encoders when they are present.
+// Prefer the existing OmniDeck encoders when they are present.
 pub(crate) fn has_encoder(name: &str) -> bool {
     static ENCODERS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ENCODERS

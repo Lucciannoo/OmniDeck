@@ -31,7 +31,7 @@ elif [[ $# != 0 ]]; then
 fi
 
 cargo check --locked --all-targets
-cargo test --release --locked --bin quant-mac-engine -- --format pretty --color never | tee "$report"
+cargo test --release --locked --bin omnideck-mac-engine -- --format pretty --color never | tee "$report"
 require_pass cli_
 
 # The other integration cases require a known FFmpeg build.

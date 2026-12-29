@@ -39,13 +39,13 @@ jobs:
       RUSTUP_AUTO_INSTALL: "0"
       CARGO_BUILD_JOBS: "2"
       MACOSX_DEPLOYMENT_TARGET: "15.0"
-      QUANT_ARCH: ${{ matrix.arch }}
-      QUANT_CHECK_STRINGS: "1"
-      QUANT_WARNINGS_AS_ERRORS: "1"
-      QUANT_SIGN_IDENTITY: "-"
-      QUANT_HELPERS: ""
-      QUANT_FFMPEG: ""
-      QUANT_ONNX: ""
+      OMNIDECK_ARCH: ${{ matrix.arch }}
+      OMNIDECK_CHECK_STRINGS: "1"
+      OMNIDECK_WARNINGS_AS_ERRORS: "1"
+      OMNIDECK_SIGN_IDENTITY: "-"
+      OMNIDECK_HELPERS: ""
+      OMNIDECK_FFMPEG: ""
+      OMNIDECK_ONNX: ""
       SWIFT_JOBS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +55,7 @@ jobs:
       - name: Check host and toolchain
         run: |
           set -euo pipefail
-          test "$(uname -m)" = "$QUANT_ARCH"
+          test "$(uname -m)" = "$OMNIDECK_ARCH"
           test -d "$DEVELOPER_DIR"
           xcodebuild -version
           test "$(xcodebuild -version | head -n 1)" = "Xcode 26.3"
@@ -64,7 +64,7 @@ jobs:
           cargo --version
           test "$(rustc --version | cut -d ' ' -f 2)" = "$RUSTUP_TOOLCHAIN"
           test "$(cargo --version | cut -d ' ' -f 2)" = "$RUSTUP_TOOLCHAIN"
-          case "$QUANT_ARCH" in
+          case "$OMNIDECK_ARCH" in
             arm64) target=aarch64-apple-darwin ;;
             x86_64) target=x86_64-apple-darwin ;;
             *) exit 1 ;;
@@ -82,21 +82,21 @@ jobs:
           /usr/bin/python3 macos/Tests/ArchitectureTests.py
           /usr/bin/python3 macos/Tests/BuildTests.py
           macos/build.sh
-          app=dist/macos/QUANT.app
-          "$app/Contents/MacOS/QUANT" --check-package
-          "$app/Contents/Resources/tools/quant-mac-engine" --version
-          /usr/bin/python3 macos/package.py "$app" dist/macos/QUANT.zip
+          app=dist/macos/OmniDeck.app
+          "$app/Contents/MacOS/OmniDeck" --check-package
+          "$app/Contents/Resources/tools/omnideck-mac-engine" --version
+          /usr/bin/python3 macos/package.py "$app" dist/macos/OmniDeck.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: QUANT-macOS-${{ matrix.arch }}
-          path: dist/macos/QUANT.zip
+          name: OmniDeck-macOS-${{ matrix.arch }}
+          path: dist/macos/OmniDeck.zip
           if-no-files-found: error
 
       - name: Exercise local tools, launch and phone pages
         run: |
           set -euo pipefail
-          app=dist/macos/QUANT.app
+          app=dist/macos/OmniDeck.app
           # The core build omits codecs and models. The translation language
           # pack and the isolated networkQuality fixture vary by host.
           node --version
@@ -108,12 +108,12 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.media && matrix.arch == 'arm64'
         run: |
           set -euo pipefail
-          export QUANT_FFMPEG="$RUNNER_TEMP/ffmpeg"
-          /usr/bin/python3 macos/stage-ffmpeg15.py "$QUANT_FFMPEG"
+          export OMNIDECK_FFMPEG="$RUNNER_TEMP/ffmpeg"
+          /usr/bin/python3 macos/stage-ffmpeg15.py "$OMNIDECK_FFMPEG"
           # Cargo tests look in the checkout's tools directory first.
-          ln -s "$QUANT_FFMPEG"/tools/{ffmpeg,ffprobe} tools/
+          ln -s "$OMNIDECK_FFMPEG"/tools/{ffmpeg,ffprobe} tools/
           macos/test-rust.sh --media
           macos/build.sh dist/media
           # This app contains both codecs. Stem separation needs separate models.
-          /usr/bin/python3 macos/test.py dist/media/QUANT.app --only FileToolsTests MediaTests VideoCoverTests \
+          /usr/bin/python3 macos/test.py dist/media/OmniDeck.app --only FileToolsTests MediaTests VideoCoverTests \
             --strict --allow-optional MediaTests

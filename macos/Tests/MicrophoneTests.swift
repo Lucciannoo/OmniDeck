@@ -113,7 +113,7 @@ enum MicrophoneTests {
             return url
         }
         func sessions(_ output: URL) throws -> [URL] {
-            let root = output.appendingPathComponent(".quant-microphone-recordings", isDirectory: true)
+            let root = output.appendingPathComponent(".omnideck-microphone-recordings", isDirectory: true)
             return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
                 .filter { UUID(uuidString: $0.lastPathComponent) != nil }
         }
@@ -129,7 +129,7 @@ enum MicrophoneTests {
         let destination = output.appendingPathComponent("Take.wav")
         let take = MicTake()
         try take.begin(at: destination)
-        let root = output.appendingPathComponent(".quant-microphone-recordings", isDirectory: true)
+        let root = output.appendingPathComponent(".omnideck-microphone-recordings", isDirectory: true)
         let folders = try sessions(output)
         try require(folders.count == 1, "Missing private session")
         let staged = folders[0].appendingPathComponent("recording.wav")
@@ -332,7 +332,7 @@ enum MicrophoneTests {
         let args = CommandLine.arguments
         try require(args.count == 2 || (args.count == 3 && args[1] == "-outputDirectory"), "Pass a scratch directory.")
         let dir = URL(fileURLWithPath: args[args.count - 1], isDirectory: true)
-            .appendingPathComponent("quant-mic-tests-\(UUID().uuidString)")
+            .appendingPathComponent("omnideck-mic-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
         func url(_ name: String) -> URL { dir.appendingPathComponent(name + ".wav") }

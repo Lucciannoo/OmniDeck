@@ -36,7 +36,7 @@ struct MicGainSample: Sendable, Encodable {
 
 enum MicGainSuggestion {
     static func tune(_ sample: MicGainSample) async throws -> Float {
-        let reply = try await Q.run("quant-mac-engine", ["--tune-narration"], input: JSONEncoder().encode(sample))
+        let reply = try await Q.run("omnideck-mac-engine", ["--tune-narration"], input: JSONEncoder().encode(sample))
         try Task.checkCancellation()
         switch reply {
         case "clipped": throw QError("The input clipped. Lower the microphone level and try again.")

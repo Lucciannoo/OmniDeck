@@ -24,7 +24,7 @@ pub fn read(path: &Path, need: impl Fn(f64, u32, u32) -> f64) -> Result<DynamicI
     if pixels == 0 || pixels > 400_000_000 {
         return Err("Vyber obrázek do 400 megapixelů.".into());
     }
-    // Running out of memory later would close QUANT. Saving needs up to 8 bytes
+    // Running out of memory later would close OmniDeck. Saving needs up to 8 bytes
     // for each pixel, even for a gray picture.
     let peak = need(decoder.total_bytes() as f64, w, h).max(pixels as f64 * 8.) + 64e6;
     if Vec::<u8>::new().try_reserve_exact(peak as usize).is_err() {

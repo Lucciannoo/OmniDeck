@@ -164,7 +164,7 @@ enum OnlineTests {
         }
         let shell = URL(fileURLWithPath: "/bin/sh")
         let script = """
-        echo 'QUANT:downloading|512|NA|NA|1000|h264|none'
+        echo 'OmniDeck:downloading|512|NA|NA|1000|h264|none'
         i=0
         while [ ! -f "$1" ] && [ "$i" -lt 200 ]; do /bin/sleep 0.05; i=$((i+1)); done
         """
@@ -184,7 +184,7 @@ enum OnlineTests {
         }
         let independent = Task {
             try? await fast.receive(UUID(), from: shell, arguments: [
-                "-c", "echo '[download] Got error: test. Retrying (1/2)...'; echo 'QUANT:downloading|500|NA|2000.0|500|none|aac'"
+                "-c", "echo '[download] Got error: test. Retrying (1/2)...'; echo 'OmniDeck:downloading|500|NA|2000.0|500|none|aac'"
             ], in: folder)
         }
         while !advanced && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
@@ -250,8 +250,8 @@ enum OnlineTests {
         for quitting in [false, true] {
             // First both ignore TERM, then the launcher exits early and leaves its child holding stdout.
             let fixture = quitting
-                ? #"trap 'exit 0' TERM; (trap '' TERM; /bin/sleep 0.1; echo 'QUANT:downloading|175|1000|NA|50|h264|none'; exec /bin/sleep 7) & echo "$$ $!" > media.mp4.part; wait"#
-                : #"trap '' TERM; /bin/sleep 7 & echo "$$ $!" > media.mp4.part; echo 'QUANT:downloading|175|1000|NA|50|h264|none'; wait"#
+                ? #"trap 'exit 0' TERM; (trap '' TERM; /bin/sleep 0.1; echo 'OmniDeck:downloading|175|1000|NA|50|h264|none'; exec /bin/sleep 7) & echo "$$ $!" > media.mp4.part; wait"#
+                : #"trap '' TERM; /bin/sleep 7 & echo "$$ $!" > media.mp4.part; echo 'OmniDeck:downloading|175|1000|NA|50|h264|none'; wait"#
             let location = root.appendingPathComponent("stage-\(UUID().uuidString)")
             var received = false
             var cancelled = false
@@ -545,7 +545,7 @@ enum OnlineTests {
         let audio = OnlineDownload(tool: OnlineTool("ytaudio")!, choice: "192") { _, _ in }
         let short = scratch.appendingPathComponent("low.mp3")
         let shell = URL(fileURLWithPath: "/bin/sh")
-        let script = #"/bin/cp "$1" "$2"; echo "TRANSFER:$3"; echo 'QUANT:downloading|512|NA|NA|500|h264|aac'"#
+        let script = #"/bin/cp "$1" "$2"; echo "TRANSFER:$3"; echo 'OmniDeck:downloading|512|NA|NA|500|h264|aac'"#
         // The second output is a valid one-second MP3 extracted from an interrupted
         // transfer. Its readable tail alone cannot detect the missing five seconds.
         for (request, sample, name) in [(task, stream, "media.mp4"), (audio, short, "media.mp3")] {

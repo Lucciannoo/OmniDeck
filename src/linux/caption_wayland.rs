@@ -5,7 +5,7 @@
 //! drawn. It is neither resized nor unmapped, because compositors animate both
 //! and a moving caption could slide into the area being read.
 use super::{Area, Picture, Screen, Surface};
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use std::{
     io::Write,
     os::fd::{AsFd, AsRawFd},
@@ -186,7 +186,7 @@ impl Layer {
             &surface,
             Some(output),
             zwlr_layer_shell_v1::Layer::Overlay,
-            "quant-captions".into(),
+            "omnideck-captions".into(),
             &qh,
             (),
         );

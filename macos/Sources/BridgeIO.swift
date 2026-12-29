@@ -71,7 +71,7 @@ enum BridgeProtocol {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
         process.environment = [:]
         process.arguments = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                             "-sha256", "-subj", "/CN=QUANT", "-addext", "subjectAltName=IP:\(ip)",
+                             "-sha256", "-subj", "/CN=OmniDeck", "-addext", "subjectAltName=IP:\(ip)",
                              "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
                              "-keyout", "/dev/stdout", "-out", "/dev/stdout"]
         process.standardOutput = pipe
@@ -102,7 +102,7 @@ enum BridgeProtocol {
     /// of an HTML row determines which controls are available on the phone.
     static func mobilePage(_ html: String, mode: BridgeMode, typing: Bool,
                            script: String? = nil, german: [String: String]? = nil) throws -> String {
-        let marker = "/*__QUANT_HOST__*/"
+        let marker = "/*__OMNIDECK_HOST__*/"
         let parts = html.components(separatedBy: marker)
         guard parts.count == 2, ["__API__", "__MODE__", "__LANG__"].allSatisfy({
             html.components(separatedBy: $0).count == 2
@@ -117,7 +117,7 @@ enum BridgeProtocol {
         let json = String(decoding: bytes, as: UTF8.self)
             .replacingOccurrences(of: "<", with: #"\u003c"#)
             .replacingOccurrences(of: "__", with: #"\u005f\u005f"#)
-        return parts[0] + "const quantMac=" + json + ";\n" + (script ?? "") + "\n" + parts[1]
+        return parts[0] + "const omnideckMac=" + json + ";\n" + (script ?? "") + "\n" + parts[1]
     }
 
     static func phoneLabels() -> [String: String]? {
@@ -258,7 +258,7 @@ enum BridgeProtocol {
 /// One short-lived Node child for the chosen mode. The upstream script exits
 /// on stdin EOF, disconnection, inactivity, or the two-hour session limit.
 final class BridgeLink: @unchecked Sendable {
-    private let writer = DispatchQueue(label: "quant.bridge.write", qos: .userInitiated)
+    private let writer = DispatchQueue(label: "omnideck.bridge.write", qos: .userInitiated)
     private let outgoing = DispatchSemaphore(value: 3)
     private let incoming = DispatchSemaphore(value: 8)
     private let lock = NSLock()

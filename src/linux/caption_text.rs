@@ -721,7 +721,7 @@ mod tests {
     #[test]
     fn base_direction_follows_most_letters() {
         for (text, mark) in [
-            ("QUANT 3 هو تطبيق جديد", RTL_MARK),
+            ("OmniDeck 3 هو تطبيق جديد", RTL_MARK),
             ("3 שלום לכולם", RTL_MARK),
             ("مرحبا means hello in Arabic", LTR_MARK),
             ("12:30", LTR_MARK),
@@ -751,7 +751,7 @@ mod tests {
         assert_ne!(joined, isolated);
 
         // Brackets, quotes and Latin inside must not disturb the order.
-        let text = "QUANT 3 قال «QUANT» (الإصدار ٣) إنه أسرع، رائع! (نسخة 2.5).";
+        let text = "OmniDeck 3 قال «OmniDeck» (الإصدار ٣) إنه أسرع، رائع! (نسخة 2.5).";
         let buffer = fit(&mut painter, text, 1000.0);
         let run = buffer.layout_runs().next().unwrap();
         assert!(run.rtl);

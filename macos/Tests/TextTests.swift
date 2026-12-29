@@ -1,6 +1,6 @@
 import Foundation
 
-// Run with python3 macos/test.py QUANT.app --only TextTests. Uses only repository fixtures.
+// Run with python3 macos/test.py OmniDeck.app --only TextTests. Uses only repository fixtures.
 @main
 enum TextTests {
     static func main() async throws {

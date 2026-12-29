@@ -12,7 +12,7 @@ use eframe::egui::{
     self, Button, ColorImage, Context, CursorIcon, Label, RichText, Sense, Stroke, StrokeKind,
     TextEdit, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use quant::engine::{self, Result, err};
+use omnideck::engine::{self, Result, err};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -370,7 +370,7 @@ fn portal_screenshot(interactive: bool) -> Result<image::DynamicImage> {
         .to_string();
     let sender = unique.trim_start_matches(':').replace('.', "_");
     let token = format!(
-        "quant{}",
+        "omnideck{}",
         REQUEST_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     );
     let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
@@ -1592,7 +1592,7 @@ impl Panel {
                 {
                     let images = folder.join("Images");
                     let target = images.join(format!(
-                        "QUANT OCR {}.png",
+                        "OmniDeck OCR {}.png",
                         chrono::Local::now().format("%Y-%m-%d %H-%M-%S-%f")
                     ));
                     let saved = fs::create_dir_all(&images)
@@ -1719,7 +1719,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/tools/ytvideo.png");
         let img = load_file(&path).unwrap();
         let text = recognize(&img, "en", true).unwrap();
-        assert!(text.contains("QUANT") || text.contains("YouTube"), "{text}");
+        assert!(text.contains("OmniDeck") || text.contains("YouTube"), "{text}");
     }
 
     #[test]
@@ -1752,7 +1752,7 @@ mod tests {
             if let Some(result) = reader.poll() {
                 let reading = result.unwrap();
                 assert!(
-                    reading.source.contains("QUANT") || reading.source.contains("YouTube"),
+                    reading.source.contains("OmniDeck") || reading.source.contains("YouTube"),
                     "{}",
                     reading.source
                 );
@@ -1812,11 +1812,11 @@ mod tests {
 
     /// Reads and captions the current desktop for a while without Google, to
     /// check by eye that captions are never read back:
-    /// `QUANT_REGION=0,0,1,1 cargo test --bin quant-linux captions_by_hand -- --ignored --nocapture`
+    /// `OMNIDECK_REGION=0,0,1,1 cargo test --bin omnideck-linux captions_by_hand -- --ignored --nocapture`
     #[test]
     #[ignore = "shows captions on the current desktop"]
     fn captions_by_hand() {
-        let region = std::env::var("QUANT_REGION").unwrap_or_else(|_| "0,0,1,0.5".into());
+        let region = std::env::var("OMNIDECK_REGION").unwrap_or_else(|_| "0,0,1,0.5".into());
         let v: Vec<f32> = region.split(',').map(|n| n.parse().unwrap()).collect();
         let uv = egui::Rect::from_min_size(pos2(v[0], v[1]), vec2(v[2], v[3]));
         let same = Languages {

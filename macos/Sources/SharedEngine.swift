@@ -5,7 +5,7 @@ import Foundation
 /// inside it. The app never opens a path from stderr or a third-party tool.
 enum QEngine {
     static func export(_ id: String, source: URL, option: String, in folder: URL) async throws -> [URL] {
-        let reply = try await Q.run("quant-mac-engine", ["--json", id, source.path, option, folder.path])
+        let reply = try await Q.run("omnideck-mac-engine", ["--json", id, source.path, option, folder.path])
         return try files(reply, in: folder, count: id == "voicesplit" ? (option == "3" ? 3 : 2) : 1)
     }
 

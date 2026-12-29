@@ -23,7 +23,7 @@ private extension MacTool {
 
 struct MediaPanel: View {
     let tool: MacTool
-    let hasEngine = Q.executable("quant-mac-engine") != nil
+    let hasEngine = Q.executable("omnideck-mac-engine") != nil
     let hasFFmpeg = Q.executable("ffmpeg") != nil
 
     @State private var sources = [URL]()
@@ -85,7 +85,7 @@ struct MediaPanel: View {
         }
         if tool.id == "voicesplit", useModel, let modelError { return modelError }
         if !hasEngine && MediaJob.needsEngine(for: tool.id, option: value) {
-            return String(localized: "The QUANT media engine is missing. Check the tools in Settings or reinstall QUANT.")
+            return String(localized: "The OmniDeck media engine is missing. Check the tools in Settings or reinstall OmniDeck.")
         }
         guard let valid = tool.mediaOption(value) else {
             if let range = tool.range {
@@ -159,7 +159,7 @@ struct MediaPanel: View {
             guard tool.id == "voicesplit" else { return }
             modelError = nil
             do {
-                _ = try await Q.run("quant-mac-engine", ["--check", "voicesplit"])
+                _ = try await Q.run("omnideck-mac-engine", ["--check", "voicesplit"])
                 modelReady = true
             } catch {
                 guard !Task.isCancelled else { return }

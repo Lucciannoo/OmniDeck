@@ -1,4 +1,4 @@
-/* QUANT German catalog. Keys are English display phrases from ui/en.json and Catalog.swift. */
+/* OmniDeck German catalog. Keys are English display phrases from ui/en.json and Catalog.swift. */
 "0.5×" = "0,5×";
 "0.75×" = "0,75×";
 "1 s" = "1 s";

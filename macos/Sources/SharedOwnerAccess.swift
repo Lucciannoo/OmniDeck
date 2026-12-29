@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Apply this policy only to QUANT-created objects. Never change a selected
+/// Apply this policy only to OmniDeck-created objects. Never change a selected
 /// folder, an input file, or the target of an alias.
 enum QOwnerAccess {
     static let temporaryRoot = FileManager.default.temporaryDirectory
@@ -9,7 +9,7 @@ enum QOwnerAccess {
     /// Scratch files share an owner-only directory policy. The caller owns
     /// its lifetime and can choose a private parent on a different volume.
     static func makeScratch(in parent: URL = temporaryRoot) throws -> URL {
-        let directory = parent.appendingPathComponent("QUANT-" + UUID().uuidString, isDirectory: true)
+        let directory = parent.appendingPathComponent("OmniDeck-" + UUID().uuidString, isDirectory: true)
         try makeDirectory(at: directory)
         return directory
     }

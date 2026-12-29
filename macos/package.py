@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Archive a locally built QUANT.app with stable entry order, timestamps and modes."""
+"""Archive a locally built OmniDeck.app with stable entry order, timestamps and modes."""
 import argparse
 import hashlib
 import os
@@ -13,11 +13,11 @@ import zipfile
 
 
 def verify(app):
-    if app.is_symlink() or app.name != "QUANT.app":
-        raise ValueError("Expected a QUANT.app directory")
+    if app.is_symlink() or app.name != "OmniDeck.app":
+        raise ValueError("Expected a OmniDeck.app directory")
     with (app / "Contents/Info.plist").open("rb") as stream:
-        if plistlib.load(stream)["CFBundleIdentifier"] != "org.quant-community.mac.alpha":
-            raise ValueError("Expected the QUANT macOS Alpha bundle")
+        if plistlib.load(stream)["CFBundleIdentifier"] != "com.github.Lucciannoo.OmniDeck.mac.alpha":
+            raise ValueError("Expected the OmniDeck macOS Alpha bundle")
     subprocess.run(["codesign", "--verify", "--strict", "--deep", "--all-architectures", app], check=True)
 
 
@@ -42,10 +42,10 @@ def write_archive(app, target):
 def package(app, output):
     verify(app)
     if output.suffix != ".zip" or app.resolve() in output.resolve().parents:
-        raise ValueError("Choose a new ZIP path outside QUANT.app")
+        raise ValueError("Choose a new ZIP path outside OmniDeck.app")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".package-") as directory:
-        archive = Path(directory) / "QUANT.zip"
+        archive = Path(directory) / "OmniDeck.zip"
         write_archive(app, archive)
         # Verify the unpacked signature without launching the app.
         subprocess.run(["ditto", "-x", "-k", archive, directory], check=True)

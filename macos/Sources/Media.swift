@@ -201,7 +201,7 @@ struct MediaJob {
         func image(png: Bool = false) async throws -> Data {
             let flag = png ? "--thumbnail-png" : "--thumbnail"
             func sample(_ time: String) async throws -> Data {
-                let data = try await Q.bytes("quant-mac-engine", [flag, kind, source.path, time])
+                let data = try await Q.bytes("omnideck-mac-engine", [flag, kind, source.path, time])
                 try Task.checkCancellation()
                 guard !data.isEmpty else { throw QError("FFmpeg produced an empty file.") }
                 return data
@@ -273,8 +273,8 @@ struct MediaJob {
             return try await Self.engineExport("cover-video", source: source, option: cover.option(), output: output)
         }
         if tool.id == "voicesplit", option == "stereo" { return try await stereoSplit() }
-        guard Q.executable("quant-mac-engine") != nil else {
-            throw QError("The QUANT media engine is missing. Check the tools in Settings or reinstall QUANT.")
+        guard Q.executable("omnideck-mac-engine") != nil else {
+            throw QError("The OmniDeck media engine is missing. Check the tools in Settings or reinstall OmniDeck.")
         }
         if tool.id == "mute", ["mp4", "mov", "m4v", "mkv"].contains(source.pathExtension.lowercased()),
            let info = try? await MediaInfo.probe(source),
@@ -394,7 +394,7 @@ struct MediaJob {
                         move: (URL, URL) throws -> Void) throws -> [URL] {
         var stem = source.deletingPathExtension().lastPathComponent
         while stem.utf8.count > 180 { stem.removeLast() }
-        let filenames = names.map { "\(stem.isEmpty ? "QUANT" : stem) - \($0).\(ext)" }
+        let filenames = names.map { "\(stem.isEmpty ? "OmniDeck" : stem) - \($0).\(ext)" }
         return try publishNamed(files, filenames: filenames, directory: directory, move: move)
     }
 

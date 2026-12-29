@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-// Run with python3 macos/test.py QUANT.app --only SystemToolsTests. All inputs are synthetic.
+// Run with python3 macos/test.py OmniDeck.app --only SystemToolsTests. All inputs are synthetic.
 // No external traffic, user input, Accessibility requests or display changes.
 @main
 enum SystemToolsTests {

@@ -164,10 +164,10 @@ struct VideoCoverTests {
 
     @MainActor static func main() async throws {
         try geometry()
-        guard Q.executable("quant-mac-engine") != nil, Q.executable("ffmpeg") != nil,
+        guard Q.executable("omnideck-mac-engine") != nil, Q.executable("ffmpeg") != nil,
               Q.executable("ffprobe") != nil else {
             print("Video cover geometry passed.")
-            print("SKIP check · Video cover export requires the QUANT engine, FFmpeg and FFprobe.")
+            print("SKIP check · Video cover export requires the OmniDeck engine, FFmpeg and FFprobe.")
             return
         }
         let fm = FileManager.default

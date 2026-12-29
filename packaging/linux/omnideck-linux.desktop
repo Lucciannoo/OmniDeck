@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=QUANT
+Name=OmniDeck
 GenericName=Media and system tools
 Comment=Record clips, convert media and connect your phone
 Comment[cs]=Nahrávání klipů, převody médií a propojení s telefonem
-Exec=quant-linux
-Icon=quant-linux
+Exec=omnideck-linux
+Icon=omnideck-linux
 Terminal=false
 Categories=Utility;
 Keywords=record;clip;screenshot;convert;mixer;phone;
-StartupWMClass=quant-linux
+StartupWMClass=omnideck-linux

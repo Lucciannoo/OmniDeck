@@ -88,7 +88,7 @@ pub fn tools() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         {
-            return user.join("QUANT/tools");
+            return user.join("OmniDeck/tools");
         }
     }
     dir
@@ -729,7 +729,7 @@ fn yt_command(job: &Job, dir: &Path, mode: download::Mode) -> Result<Command> {
         "--progress-delta",
         "0.5",
         "--progress-template",
-        "download:QUANT:%(progress._percent_str)s",
+        "download:OmniDeck:%(progress._percent_str)s",
         "--no-colors",
         "--socket-timeout",
         "20",
@@ -1153,7 +1153,7 @@ pub fn download_percent() -> Option<usize> {
 fn percent_line(line: &str) -> Option<usize> {
     let n: f32 = line
         .trim()
-        .strip_prefix("QUANT:")?
+        .strip_prefix("OmniDeck:")?
         .trim()
         .strip_suffix('%')?
         .parse()
@@ -1162,8 +1162,8 @@ fn percent_line(line: &str) -> Option<usize> {
 }
 #[test]
 fn download_lines() {
-    assert_eq!(percent_line("QUANT:  24.7%"), Some(25));
-    assert_eq!(percent_line("QUANT:  N/A"), None);
+    assert_eq!(percent_line("OmniDeck:  24.7%"), Some(25));
+    assert_eq!(percent_line("OmniDeck:  N/A"), None);
     assert_eq!(percent_line("other 23%"), None);
 }
 pub(crate) fn run(cmd: Command, dir: &Path, cancel: &AtomicBool) -> Result<()> {
@@ -1262,7 +1262,7 @@ pub fn publish(path: &Path, output: &Path) -> Result<PathBuf> {
 /// Copies into a hidden name in `output`, so an interrupted copy never looks finished.
 fn stage(from: &mut impl std::io::Read, output: &Path) -> Result<tempfile::NamedTempFile> {
     let mut options = tempfile::Builder::new();
-    options.prefix(".quant-");
+    options.prefix(".omnideck-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1394,7 +1394,7 @@ pub(crate) fn prepare_category(path: &Path) -> Result<()> {
 /// Restrict traversal at creation even when the caller uses a shared umask.
 pub(crate) fn workdir_in(parent: &Path) -> Result<tempfile::TempDir> {
     let mut options = tempfile::Builder::new();
-    options.prefix(".quant-");
+    options.prefix(".omnideck-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1588,13 +1588,13 @@ pub fn subfolder(name: &str) -> &'static str {
         },
     }
 }
-/// Moves QUANT media from older versions out of the root into the
-/// subfolders. Only files QUANT named itself, the folder may hold other files.
+/// Moves OmniDeck media from older versions out of the root into the
+/// subfolders. Only files OmniDeck named itself, the folder may hold other files.
 pub fn tidy(folder: &Path) {
     for e in fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        let ours = name.starts_with("QUANT ")
+        let ours = name.starts_with("OmniDeck ")
             || matches!(library_kind(&name), Some("clip" | "recording"));
         if ours && path.is_file() && library_kind(&name).is_some() {
             let name = e.file_name();
@@ -1614,7 +1614,7 @@ fn library_kind(name: &str) -> Option<&'static str> {
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "mp4" | "mkv" | "mov" | "webm" | "avi"
-            if name.starts_with("QUANT Clip")
+            if name.starts_with("OmniDeck Clip")
                 || name.starts_with("Quiver Clip")
                 || name.starts_with("Vectra Clip")
                 || name.starts_with("Vectra-Clip-") =>
@@ -1622,14 +1622,14 @@ fn library_kind(name: &str) -> Option<&'static str> {
             "clip"
         }
         "mp4" | "mkv" | "mov" | "webm" | "avi"
-            if name.starts_with("QUANT Recording")
+            if name.starts_with("OmniDeck Recording")
                 || name.starts_with("Quiver Recording")
                 || name.starts_with("Vectra Recording")
                 || name.starts_with("Vectra-Recording-") =>
         {
             "recording"
         }
-        "wav" if name.starts_with("QUANT Voice") => "voice",
+        "wav" if name.starts_with("OmniDeck Voice") => "voice",
         "jpeg" | "gif" => "image",
         // Everything the converter can make, except documents.
         "pdf" => return None,
@@ -1730,7 +1730,7 @@ fn export_file(file: &Path, folder: &Path, cancel: &AtomicBool) -> Result<PathBu
     let mut input = fs::File::open(file).map_err(|_| "missing")?;
     // A copy that was cut off must not look like a finished file.
     let mut part = tempfile::Builder::new()
-        .prefix(".quant-")
+        .prefix(".omnideck-")
         .suffix(".part")
         .tempfile_in(folder)
         .map_err(err)?;
@@ -1850,7 +1850,7 @@ pub fn open_picture(file: &Path) -> Result<image::DynamicImage> {
     })
 }
 
-/// Stream copy, so the cut snaps to the nearest earlier keyframe (QUANT records one per second).
+/// Stream copy, so the cut snaps to the nearest earlier keyframe (OmniDeck records one per second).
 pub fn trim(file: &Path, start: f64, end: f64) -> Result<PathBuf> {
     if !(start >= 0.0 && end - start >= 0.5) {
         return Err("Konec výřezu musí být aspoň půl sekundy za začátkem.".into());
@@ -1944,7 +1944,7 @@ fn every_result_has_the_right_folder() {
         ("Documents", "pdf txt srt vtt ass"),
     ] {
         for ext in list.split(' ') {
-            assert_eq!(subfolder(&format!("My file - QUANT.{ext}")), folder, "{ext}");
+            assert_eq!(subfolder(&format!("My file - OmniDeck.{ext}")), folder, "{ext}");
         }
     }
 }
@@ -1952,9 +1952,9 @@ fn every_result_has_the_right_folder() {
 fn renamed_captures_keep_their_category() {
     let d = tempfile::tempdir().unwrap();
     for (dir, name, kind) in [
-        ("Clips", "QUANT Clip 1.mp4", "clip"),
-        ("Recordings", "QUANT Recording 1.mp4", "recording"),
-        ("Voice", "QUANT Voice 1.wav", "voice"),
+        ("Clips", "OmniDeck Clip 1.mp4", "clip"),
+        ("Recordings", "OmniDeck Recording 1.mp4", "recording"),
+        ("Voice", "OmniDeck Voice 1.wav", "voice"),
         ("Videos", "holiday.mp4", "video"),
         ("Audio", "song.wav", "audio"),
         ("Clips", "cover.png", "image"),

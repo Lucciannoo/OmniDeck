@@ -83,7 +83,7 @@ struct QuickGuide: View {
             lastRequest = target?.rawValue ?? ""
         }
         .task(id: retry) {
-            // Some Settings panes remain open alongside QUANT. A bounded
+            // Some Settings panes remain open alongside OmniDeck. A bounded
             // recheck updates the sheet without taking focus from Settings.
             guard retry > 0 else { return }
             for _ in 0..<60 {
@@ -120,7 +120,7 @@ struct QuickGuide: View {
                     }
                     // The microphone list has no buttons for adding a bundle manually.
                     if permission != .microphone {
-                        Text("If macOS asks you to quit and reopen QUANT, do so and check again.")
+                        Text("If macOS asks you to quit and reopen OmniDeck, do so and check again.")
                             .foregroundStyle(MacInk.hint).fixedSize(horizontal: false, vertical: true)
                         QRunningCopy()
                     }

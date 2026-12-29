@@ -359,7 +359,7 @@ private final class CaptureController: NSObject, ObservableObject {
     private func markCapture() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         indicator = item
-        let label = replay ? String(localized: "Stop QUANT replay buffering") : String(localized: "Stop and save the QUANT recording")
+        let label = replay ? String(localized: "Stop OmniDeck replay buffering") : String(localized: "Stop and save the OmniDeck recording")
         item.button?.image = NSImage(systemSymbolName: replay ? "clock.arrow.circlepath" : "record.circle.fill",
                                      accessibilityDescription: label)
         item.button?.imagePosition = .imageLeading

@@ -7,9 +7,9 @@ use cpal::{
 use eframe::egui::{
     self, Align2, Button, ComboBox, FontId, RichText, Sense, Slider, Stroke, StrokeKind, Ui, vec2,
 };
-use quant::system;
-pub use quant::narration_core::Settings;
-use quant::narration_core::{Chain, FRAME, MEASURE_SECS, RATE, Wav, db, tune};
+use omnideck::system;
+pub use omnideck::narration_core::Settings;
+use omnideck::narration_core::{Chain, FRAME, MEASURE_SECS, RATE, Wav, db, tune};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -532,7 +532,7 @@ impl Panel {
                     s.saved = Some(wav.finish());
                 } else {
                     let name = format!(
-                        "QUANT Voice {}.wav",
+                        "OmniDeck Voice {}.wav",
                         chrono::Local::now().format("%Y-%m-%d %H-%M-%S")
                     );
                     let folder = folder.join("Voice");

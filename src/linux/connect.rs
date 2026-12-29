@@ -13,7 +13,7 @@ use eframe::egui::{
     self, Button, ColorImage, ComboBox, Context, RichText, Sense, TextureHandle, TextureOptions,
     Ui, vec2,
 };
-use quant::engine::{self, Result, err};
+use omnideck::engine::{self, Result, err};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
 use std::{
@@ -54,7 +54,7 @@ impl Local {
             "second" => local.screen = Some(screen.ok_or("Display")?),
             "touchpad" => local.pad = Some(input::Device::touchpad()?),
             "wifimic" => {
-                let mic = audio::VirtualMic::open("QUANT-Phone")?;
+                let mic = audio::VirtualMic::open("OmniDeck-Phone")?;
                 local.player = Some(audio::Player::open(&mic.sink)?);
                 local.mic = Some(mic);
             }
@@ -434,8 +434,8 @@ fn describe(en: bool, mode: &str) -> &'static str {
         ),
         "wifimic" => tr(
             en,
-            "V aplikaci nebo hře vyber mikrofon „QUANT-Phone“.",
-            "Choose the \"QUANT-Phone\" microphone in your app or game.",
+            "V aplikaci nebo hře vyber mikrofon „OmniDeck-Phone“.",
+            "Choose the \"OmniDeck-Phone\" microphone in your app or game.",
         ),
         "speaker" => tr(
             en,
@@ -860,7 +860,7 @@ mod tests {
             .args([
                 &format!("Origin: {origin}"),
                 "-H",
-                &format!("X-Quant: {ID}"),
+                &format!("X-OmniDeck: {ID}"),
             ])
             .args(["--data-binary", "@-", &format!("{base}{action}")])
             .stdin(Stdio::piped())
@@ -900,7 +900,7 @@ mod tests {
         let ctx = Context::default();
         for mode in ["speaker", "second", "wifimic"] {
             let local = Local::open(mode, colour::outputs().first().cloned(), None).unwrap();
-            let mic = audio::inputs_of_quant();
+            let mic = audio::inputs_of_omnideck();
             let mut link = Link::start(ctx.clone(), mode, "127.0.0.1", true, "", local).unwrap();
             let start = Instant::now();
             let url = pair(&mut link, &ctx);
@@ -935,11 +935,11 @@ mod tests {
                 }
             }
         }
-        assert!(audio::inputs_of_quant().is_empty());
+        assert!(audio::inputs_of_omnideck().is_empty());
     }
 
     #[test]
-    #[ignore = "Adds a display in the running Hyprland or sway; needs QUANT_GUARD"]
+    #[ignore = "Adds a display in the running Hyprland or sway; needs OMNIDECK_GUARD"]
     fn phone_receives_the_new_display() {
         let ctx = Context::default();
         let names = || colour::outputs().into_iter().map(|o| o.name);

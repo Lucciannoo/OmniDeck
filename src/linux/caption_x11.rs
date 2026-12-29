@@ -5,7 +5,7 @@
 //! stacks it. With a compositor it is a see-through ARGB window. Without one it
 //! is opaque and the SHAPE extension cuts the transparent corners away.
 use super::{Area, Picture, Screen, Surface};
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use std::time::{Duration, Instant};
 use x11rb::{
     NONE,
@@ -321,7 +321,7 @@ impl Window {
             )
             .map_err(err)?;
         let set = PropMode::REPLACE;
-        let title = b"QUANT captions";
+        let title = b"OmniDeck captions";
         conn.change_property8(set, id, AtomEnum::WM_NAME, AtomEnum::STRING, title)
             .map_err(err)?;
         conn.change_property8(set, id, a._NET_WM_NAME, a.UTF8_STRING, title)
@@ -331,7 +331,7 @@ impl Window {
             id,
             AtomEnum::WM_CLASS,
             AtomEnum::STRING,
-            b"quant-caption\0QUANT\0",
+            b"omnideck-caption\0OmniDeck\0",
         )
         .map_err(err)?;
         let kind = [a._NET_WM_WINDOW_TYPE_NOTIFICATION];

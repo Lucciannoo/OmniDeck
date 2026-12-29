@@ -11,7 +11,7 @@ const URL_CHARS: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMER
     .remove(39);
 use base64::{Engine, engine::general_purpose::STANDARD};
 use layout::*;
-use quant::mega::{formats, shared_formats};
+use omnideck::mega::{formats, shared_formats};
 use rand::{Rng, rngs::OsRng, seq::SliceRandom};
 #[derive(Default)]
 pub struct Form {
@@ -148,7 +148,7 @@ fn transform(id: &str, s: &str, m: &str, n: f64, en: bool) -> Option<String> {
         }
         "json" => {
             serde_json::from_str::<serde::de::IgnoredAny>(s).ok()?;
-            quant::workshop::format_json(s, m != "Minify")
+            omnideck::workshop::format_json(s, m != "Minify")
         }
         "b64" => {
             if m == "Decode" {
@@ -248,12 +248,12 @@ fn extension(file: &Path) -> String {
 /// Document actions that work for every selected file.
 fn shared_actions(files: &[PathBuf], en: bool) -> Vec<(String, String)> {
     if files.is_empty() {
-        let mut list = quant::document::options("", en);
-        list.extend(quant::document::options("pdf", en));
+        let mut list = omnideck::document::options("", en);
+        list.extend(omnideck::document::options("pdf", en));
         return list;
     }
-    let options = |p: &PathBuf| quant::document::options(&extension(p), en);
-    let mut list = quant::document::options(&files.first().map(|p| extension(p)).unwrap_or_default(), en);
+    let options = |p: &PathBuf| omnideck::document::options(&extension(p), en);
+    let mut list = omnideck::document::options(&files.first().map(|p| extension(p)).unwrap_or_default(), en);
     list.retain(|o| files.iter().all(|p| options(p).contains(o)));
     list
 }
@@ -2051,7 +2051,7 @@ impl App {
             let quality = if id == "paper" { "high".to_owned() } else { f.quality.clone() };
             self.work(move |cancel| {
                 let export_pdf = |inputs: &[String]| {
-                    quant::mega::images_to_pdf(inputs, &quality, &paper, &orientation, &output, cancel)
+                    omnideck::mega::images_to_pdf(inputs, &quality, &paper, &orientation, &output, cancel)
                         .map(|path| vec![path])
                         .map_err(|e| record::message(en, &e))
                 };
@@ -2066,7 +2066,7 @@ impl App {
                         return export_pdf(&[source]);
                     }
                     if kind == "voicesplit" {
-                        return quant::workshop::separate(
+                        return omnideck::workshop::separate(
                             Path::new(&source), &output, &dir().join("Models"), option == "three", cancel,
                         );
                     }
@@ -2087,7 +2087,7 @@ impl App {
                                 "This video needs a higher size limit. Increase the MB value.",
                             ).into();
                         }
-                        quant::document::explain(en, &e).map_or_else(|| record::message(en, &e), Into::into)
+                        omnideck::document::explain(en, &e).map_or_else(|| record::message(en, &e), Into::into)
                     })
                 })
             });

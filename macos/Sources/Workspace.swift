@@ -291,18 +291,18 @@ struct MacRootView: View {
                         .ignoresSafeArea()
                 }
         }
-        .environment(\.quantGlass, glass)
+        .environment(\.omnideckGlass, glass)
         // Keep the content and the window opaque enough to read at every tint.
-        .environment(\.quantGlassTint, glass && contrast != .increased && model.glassTint > 0
+        .environment(\.omnideckGlassTint, glass && contrast != .increased && model.glassTint > 0
             ? Color(nsColor: .controlAccentColor).opacity(0.24 * model.glassTint) : nil)
         .modifier(MacWindowSurface(glass: glass))
         .frame(minWidth: model.mini ? 365 : 865, maxWidth: model.mini ? 480 : .infinity,
                minHeight: model.mini ? 390 : 575, maxHeight: .infinity)
-        .alert("QUANT", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+        .alert("OmniDeck", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
         .sheet(isPresented: $model.showingGuide, onDismiss: model.finishGuide) {
-            QuickGuide(model: model).environment(\.quantGlass, glass)
+            QuickGuide(model: model).environment(\.omnideckGlass, glass)
         }
         .tint(glass ? MacInk.accent : MacInk.plain(classicTint))
         .preferredColorScheme(model.scheme)
@@ -349,7 +349,7 @@ struct MacRootView: View {
                     Image(nsImage: logo).renderingMode(.template).resizable().scaledToFit()
                         .frame(width: 24, height: 24).accessibilityHidden(true)
                 }
-                Text("QUANT").font(.system(size: 19, weight: .heavy))
+                Text("OmniDeck").font(.system(size: 19, weight: .heavy))
             }
             .foregroundStyle(Color.primary)
             .padding(.leading, 10).frame(height: 52).padding(.bottom, 8)
@@ -386,7 +386,7 @@ private struct MacSideButton: View {
     var action: () -> Void
     @State private var hovered = false
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
     @Environment(\.controlActiveState) private var state
@@ -462,7 +462,7 @@ private struct MacBrowser: View {
     @FocusState private var searching: Bool
     @State private var cursor = MacSearchCursor()
     @Environment(\.colorScheme) var scheme
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
     private let filters = ["all", "online", "media", "images", "other"]
     private var inset: CGFloat { model.mini ? 14 : 24 }
 
@@ -710,7 +710,7 @@ struct MacToolIcon: View {
     let tool: MacTool
     var size: CGFloat = 36
     @Environment(\.colorScheme) var scheme
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
         let tint = scheme == .dark ? tool.tint : tool.tint.mix(with: .black, by: contrast == .increased ? 0.55 : 0.37)
@@ -756,7 +756,7 @@ struct MacFavoriteButton: View {
 }
 
 private struct MacToolCard: View {
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

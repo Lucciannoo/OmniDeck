@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare local Homebrew FFmpeg resources for a private QUANT build.
+"""Prepare local Homebrew FFmpeg resources for a private OmniDeck build.
 
 Usage: /usr/bin/python3 macos/stage-ffmpeg.py EMPTY_DIRECTORY
 Keep tools/, lib/ and licenses/ together when copying to Contents/Resources.
-QUANT_ARCH selects arm64, x86_64 or universal and defaults to the host.
+OMNIDECK_ARCH selects arm64, x86_64 or universal and defaults to the host.
 Universal inputs must already contain both slices throughout the dependency graph.
 This script never installs packages, downloads files or edits the Homebrew keg.
 """
@@ -22,7 +22,7 @@ from pathlib import Path
 ARCHES = {"arm64": ("arm64",), "x86_64": ("x86_64",),
           "universal": ("arm64", "x86_64")}
 HOST = platform.machine()
-REQUEST = os.environ.get("QUANT_ARCH", HOST)
+REQUEST = os.environ.get("OMNIDECK_ARCH", HOST)
 BREW = Path("/usr/local" if (REQUEST == "x86_64" or
             REQUEST == "universal" and HOST == "x86_64") else "/opt/homebrew")
 CELLAR = (BREW / "Cellar").resolve()
@@ -43,7 +43,7 @@ def run(*args, trace=False):
 
 def requested_arches():
     if REQUEST not in ARCHES:
-        raise ValueError(f"Unsupported QUANT_ARCH: {REQUEST}")
+        raise ValueError(f"Unsupported OMNIDECK_ARCH: {REQUEST}")
     return ARCHES[REQUEST]
 
 
@@ -133,7 +133,7 @@ def document(root, files, minimum, arches):
     dest.mkdir(parents=True)
     (dest / "minimum-macos.txt").write_text(minimum + "\n")
     description = [
-        f"QUANT local build for {', '.join(arches)}", f"Minimum macOS for FFmpeg: {minimum}",
+        f"OmniDeck local build for {', '.join(arches)}", f"Minimum macOS for FFmpeg: {minimum}",
         "Private local use. This package was not prepared for redistribution.",
         "The binaries below are Homebrew copies with relative Mach-O install names",
         "and ad hoc signatures. The installed notices are included alongside this",

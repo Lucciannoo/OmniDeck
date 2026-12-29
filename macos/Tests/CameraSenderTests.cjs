@@ -75,7 +75,7 @@ async function phone(opt = {}) {
     querySelectorAll:sel=>sel.includes('data-size')?buttons:[]};
   const env = {
     crypto:require('node:crypto').webcrypto, Uint8Array, Blob, clearInterval(){}, AbortController, document:doc, addEventListener(){}, location:{pathname:'/open/test/'},
-    localStorage:{getItem:k=>k==='quant-camera'?JSON.stringify(settings):null,setItem(k,v){if(k==='quant-camera')settings=JSON.parse(v);}},
+    localStorage:{getItem:k=>k==='omnideck-camera'?JSON.stringify(settings):null,setItem(k,v){if(k==='omnideck-camera')settings=JSON.parse(v);}},
     performance:{now:()=>now}, setInterval(){},
     setTimeout(fn,delay){timers.set(++nextID,{at:now+delay,fn});return nextID;},
     clearTimeout:id=>timers.delete(id),
@@ -145,8 +145,8 @@ test('Auto starts at HD, reaches Full HD, frames Annex B and shares one session 
     assert.equal(p.posts.at(-1).headers['X-Previous'],'0');
     p.posts.forEach(({method,headers},i)=>{
       assert.equal(method,'POST');
-      assert.match(headers['X-QUANT'],/^[0-9a-f]{32}$/);
-      assert.equal(headers['X-QUANT'],p.posts[0].headers['X-QUANT']);
+      assert.match(headers['X-OmniDeck'],/^[0-9a-f]{32}$/);
+      assert.equal(headers['X-OmniDeck'],p.posts[0].headers['X-OmniDeck']);
       assert.equal(headers['X-Sequence'],String(i+1));
     });
   }

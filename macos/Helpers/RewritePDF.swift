@@ -54,7 +54,7 @@ struct RewritePDF {
         let properties: [String: Any] = [
             "Domains": ["Applications": true, "Printing": true],
             "FilterType": 1,
-            "Name": "QUANT PDF",
+            "Name": "OmniDeck PDF",
             "FilterData": ["ColorSettings": ["ImageSettings": [
                 "Compression Quality": 0.7,
                 "ImageCompression": "ImageJPEGCompress",

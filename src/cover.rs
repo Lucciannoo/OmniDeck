@@ -2,14 +2,14 @@
 //! monitor but hands to every capture path as an empty (black) surface.
 //!
 //! `SetWindowDisplayAffinity` works only for a window owned by the calling
-//! process, so this covers the whole screen with a QUANT window instead of
+//! process, so this covers the whole screen with a OmniDeck window instead of
 //! touching other apps.
 //!
 //! The cover is invisible for the user: it is a layered window, painted in the
 //! colour key, so the desktop shows through it. Mouse clicks pass through it to
-//! the apps below. F6, the QUANT panel or the tray turns it off.
+//! the apps below. F6, the OmniDeck panel or the tray turns it off.
 
-use quant::engine::Result;
+use omnideck::engine::Result;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -85,7 +85,7 @@ fn run(tx: &mpsc::Sender<Result<()>>) -> Result<()> {
         if instance.is_null() {
             return Err("window".into());
         }
-        let class = wide("QUANT_COVER");
+        let class = wide("OMNIDECK_COVER");
         let mut wc = WNDCLASSW::default();
         wc.lpfnWndProc = Some(wndproc);
         wc.hInstance = instance;

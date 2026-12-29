@@ -256,7 +256,7 @@ private struct MixerCoreAudio: MixerHardware {
 
     func makeTap(_ description: CATapDescription) throws -> MixerTap {
         guard let tap = try AudioHardwareSystem.shared.makeProcessTap(description: description) else {
-            throw QError("Could not access this app’s audio. Check system audio recording permission for QUANT.")
+            throw QError("Could not access this app’s audio. Check system audio recording permission for OmniDeck.")
         }
         return MixerTap(id: tap.id, read: { try (tap.description, tap.uid, tap.format) },
                         destroy: { AudioHardwareDestroyProcessTap(tap.id) })
@@ -304,7 +304,7 @@ private struct MixerCoreAudio: MixerHardware {
 private final class MixerRoute {
     let signal = MixerSignal()
     private var cleanup: [() -> Void] = []
-    private let queue = DispatchQueue(label: "QUANT.Mixer.Route")
+    private let queue = DispatchQueue(label: "OmniDeck.Mixer.Route")
     private var lastCallback = ContinuousClock.now
     private var lastSignal = ContinuousClock.now
 
@@ -324,7 +324,7 @@ private final class MixerRoute {
         let output = key.output
         try validate()
         let description = CATapDescription(processes: [key.object], deviceUID: output.uid, stream: 0)
-        description.name = "QUANT App mixer"
+        description.name = "OmniDeck App mixer"
         description.isExclusive = false
         description.isPrivate = true
         description.muteBehavior = .mutedWhenTapped
@@ -344,7 +344,7 @@ private final class MixerRoute {
         }
         let configuration: [String: Any] = [
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
-            kAudioAggregateDeviceNameKey: "QUANT App mixer",
+            kAudioAggregateDeviceNameKey: "OmniDeck App mixer",
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: false,

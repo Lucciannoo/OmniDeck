@@ -79,7 +79,7 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
         .transpose()?;
     #[cfg(target_os = "macos")]
     let src = decoded.as_deref().unwrap_or(src);
-    let dest = dir.join(format!("{stem} - QUANT.{ext}"));
+    let dest = dir.join(format!("{stem} - OmniDeck.{ext}"));
     let mut c = Command::new(tool("ffmpeg.exe"));
     #[cfg(target_os = "macos")]
     c.args(["-abort_on", "empty_output"]);
@@ -332,7 +332,7 @@ pub fn images_to_pdf(
     }
     let stem: String = Path::new(first).file_stem().unwrap_or_default()
         .to_string_lossy().chars().take(80).collect();
-    let dest = temp.path().join(format!("{stem} - QUANT.pdf"));
+    let dest = temp.path().join(format!("{stem} - OmniDeck.pdf"));
     pdf(&pages, &dest, paper, orientation, cancel).map_err(err)?;
     crate::engine::check(cancel)?;
     crate::engine::publish(&dest, &docs)
@@ -464,7 +464,7 @@ mod tests {
             .unwrap();
         for (kind, list) in [("video", VIDEO), ("audio", AUDIO), ("image", IMAGE)] {
             for ext in list.iter().filter(|e| **e != "pdf") {
-                let file = d.path().join(format!("photo - QUANT.{ext}"));
+                let file = d.path().join(format!("photo - OmniDeck.{ext}"));
                 if kind == "image" {
                     let job = Job {
                         kind: "mega".into(),

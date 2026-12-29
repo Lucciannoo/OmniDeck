@@ -36,7 +36,7 @@ extension MacTool {
         case "wificam":
             "Pair your phone and allow its camera. Point it at the moving dot during the 10s motion test. Choose Copy OBS URL on the Mac. Paste it into an OBS Browser source and start Virtual Camera in OBS."
         case "touchpad":
-            "Keep typing off while you test the pointer. Pair the phone, check that the codes match, then allow control. If movement is blocked, check the permissions for this copy of QUANT."
+            "Keep typing off while you test the pointer. Pair the phone, check that the codes match, then allow control. If movement is blocked, check the permissions for this copy of OmniDeck."
         case "speaker":
             "Play something on the Mac. Pair your phone and tap Play in its browser. If you hear nothing, check screen and system audio access on the Mac and the phone’s volume."
         case "wifimic":
@@ -74,7 +74,7 @@ extension MacTool {
         case "antiscreenshare":
             "Try the cover before your meeting and verify the result from a second device. A separately shared window can still be visible."
         case "netcheck":
-            "Pause large downloads, then run one test near the router and another at your desk. This measures the Mac’s internet connection. A phone streaming locally to QUANT uses a different path."
+            "Pause large downloads, then run one test near the router and another at your desk. This measures the Mac’s internet connection. A phone streaming locally to OmniDeck uses a different path."
         case "limiter":
             "Use a direct HTTPS link to a file you trust. Set a limit for this transfer. Other apps and browser downloads keep their own speeds."
         case "jpeg":

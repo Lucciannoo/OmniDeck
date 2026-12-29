@@ -3,7 +3,7 @@
 //! a minimal macOS runner without any third-party tools.
 #![cfg(target_os = "macos")]
 
-use quant::engine::tool;
+use omnideck::engine::tool;
 use std::{
     collections::HashSet,
     fs,
@@ -14,13 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_quant-mac-engine");
+const ENGINE: &str = env!("CARGO_BIN_EXE_omnideck-mac-engine");
 
 // Traverse the actual filter builder. A new menu choice without a matching
 // implementation must fail in CI, before anyone can select it on a Mac.
 #[test]
 fn cli_catalog_presets_build_filters() {
-    use quant::{engine::Job, extras};
+    use omnideck::{engine::Job, extras};
     let catalog: Vec<serde_json::Value> = serde_json::from_str(include_str!("../ui/en.json")).unwrap();
     // The Mac routes file/media rows directly. Catch new or reclassified
     // jobs here, even on a minimal runner without FFmpeg or ONNX models.
@@ -68,7 +68,7 @@ fn input_request(args: &[&str], input: &[u8]) -> Output {
 
 #[test]
 fn cli_narration_checks_identity_preserves_length_and_refuses_overwrites() {
-    use quant::narration_core::{FRAME, Wav};
+    use omnideck::narration_core::{FRAME, Wav};
     use std::os::unix::fs::MetadataExt;
     let folder = tempfile::tempdir().unwrap();
     for frames in [1, FRAME - 1, FRAME, FRAME + 1, FRAME * 5 + 13] {
@@ -102,7 +102,7 @@ fn cli_narration_checks_identity_preserves_length_and_refuses_overwrites() {
 fn cli_qr_encodes_the_exact_stdin_bytes() {
     let modules = |input: &[u8]| checked(input_request(&["--qr-modules"], input));
     let input = "  Ořešák 🌎\n\0  ";
-    let code = quant::engine::qr_symbol(input).unwrap();
+    let code = omnideck::engine::qr_symbol(input).unwrap();
     let result = modules(input.as_bytes());
     let (side, grid) = std::str::from_utf8(&result).unwrap().trim_end().split_once('\n').unwrap();
     assert_eq!(side, code.width().to_string());
@@ -230,9 +230,9 @@ fn cli_routes_both_mac_entry_points_and_rejects_bad_requests_without_output() {
     let folder = temp.path().join("exports");
     let source = temp.path().join("bad.png");
     fs::write(&source, b"not a PNG").unwrap();
-    for binary in [ENGINE, env!("CARGO_BIN_EXE_QUANT")] {
+    for binary in [ENGINE, env!("CARGO_BIN_EXE_OmniDeck")] {
         let version = checked(Command::new(binary).arg("--version").output().unwrap());
-        assert_eq!(version, concat!("quant-mac-engine ", env!("CARGO_PKG_VERSION"), "\n").as_bytes());
+        assert_eq!(version, concat!("omnideck-mac-engine ", env!("CARGO_PKG_VERSION"), "\n").as_bytes());
     }
     failed(Command::new(ENGINE).arg(std::ffi::OsStr::from_bytes(b"\xff")).output().unwrap());
     failed(job("convert", &source, "webp", &folder).output().unwrap());
@@ -246,7 +246,7 @@ fn cli_routes_both_mac_entry_points_and_rejects_bad_requests_without_output() {
 
 #[test]
 fn cli_thumbnail_uses_the_export_geometry_and_validates_the_frame() {
-    use quant::engine::thumbnail_command;
+    use omnideck::engine::thumbnail_command;
     let input = tempfile::NamedTempFile::with_suffix(".ts").unwrap();
     let src = input.path();
     for (kind, option) in [("turn", "sideways"), ("frame", "nan"), ("frame", "-1"), ("frame", "86401")] {
@@ -283,7 +283,7 @@ fn cli_cancellation_reaps_the_bundled_tool_and_its_child() {
     let root = temp.path();
     let tools = root.join("App with spaces.app/Contents/Resources/tools");
     fs::create_dir_all(&tools).unwrap();
-    let engine = tools.join("quant-mac-engine");
+    let engine = tools.join("omnideck-mac-engine");
     fs::copy(ENGINE, &engine).unwrap();
     let wrapper = tools.join("ffmpeg");
     // A slow encoder stand-in lets us interrupt a known in-progress write
@@ -309,7 +309,7 @@ wait "$child"
             .split_whitespace().map(|p| p.parse().unwrap()).collect();
         assert_eq!(workers.len(), 2);
         let staging_modes: Vec<_> = fs::read_dir(&folder).unwrap().flatten()
-            .filter(|entry| entry.file_name().as_bytes().starts_with(b".quant-"))
+            .filter(|entry| entry.file_name().as_bytes().starts_with(b".omnideck-"))
             .map(|entry| entry.metadata().unwrap().permissions().mode() & 0o777)
             .collect();
         // SAFETY: this is our own live and unreaped engine child.
@@ -388,7 +388,7 @@ fn media_mega_treats_percent_patterns_as_literal_image_paths() {
         adjacent.save(&other).unwrap();
         let path = result(job("mega", &source, "png:normal", root).output().unwrap());
         let stem = source.file_stem().unwrap().to_str().unwrap();
-        assert_eq!(path.file_name().unwrap().to_str().unwrap(), format!("{stem} - QUANT.png"));
+        assert_eq!(path.file_name().unwrap().to_str().unwrap(), format!("{stem} - OmniDeck.png"));
         let actual = image::open(path).unwrap().to_rgb8();
         assert_eq!(actual.dimensions(), selected.dimensions(), "{name}");
         assert!(actual == selected, "Unexpected pixels for {name}");

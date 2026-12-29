@@ -5,7 +5,7 @@ use super::{
     colour::Trouble,
     guard::{self, Step},
 };
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -48,7 +48,7 @@ fn shader(levels: &[(i64, f64)]) -> String {
     let [r, g, b] = WEIGHTS;
     format!(
         "#version 300 es
-// Digital vibrance of QUANT.
+// Digital vibrance of OmniDeck.
 precision highp float;
 in vec2 v_texcoord;
 uniform sampler2D tex;
@@ -122,7 +122,7 @@ fn monitors(json: &str) -> BTreeMap<String, i64> {
         .collect()
 }
 
-/// The step of the guard: empties the option if a shader of QUANT is in it.
+/// The step of the guard: empties the option if a shader of OmniDeck is in it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Undo {
     folder: String,
@@ -177,7 +177,7 @@ impl Shader {
         Self {
             // A folder of its own for each Hyprland.
             folder: run
-                .join("quant")
+                .join("omnideck")
                 .join(env::var_os("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default()),
             levels: BTreeMap::new(),
             shown: None,
@@ -318,10 +318,10 @@ mod tests {
     }
 
     #[test]
-    fn only_shaders_of_quant_are_replaced() {
-        let folder = Path::new("/run/user/1/quant/x");
-        assert!(ours(folder, "/run/user/1/quant/x/vibrance-1-2.frag"));
-        assert!(!ours(folder, "/run/user/1/quant/y/vibrance-1-2.frag"));
+    fn only_shaders_of_omnideck_are_replaced() {
+        let folder = Path::new("/run/user/1/omnideck/x");
+        assert!(ours(folder, "/run/user/1/omnideck/x/vibrance-1-2.frag"));
+        assert!(!ours(folder, "/run/user/1/omnideck/y/vibrance-1-2.frag"));
         assert!(!ours(folder, "/home/me/crt.frag"));
         assert!(!ours(folder, "[[EMPTY]]"));
     }

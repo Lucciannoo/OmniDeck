@@ -1,4 +1,4 @@
-// Run with python3 macos/test.py QUANT.app --only RecoveryTests. Pass an existing scratch folder.
+// Run with python3 macos/test.py OmniDeck.app --only RecoveryTests. Pass an existing scratch folder.
 // All inputs are synthetic. The Trash operation itself is never invoked.
 import Foundation
 import Darwin
@@ -43,7 +43,7 @@ enum RecoveryTests {
         let date = Date(timeIntervalSince1970: 1_680_000_000)
         try bytes.write(to: source)
         try fm.setAttributes([.posixPermissions: 0o751, .modificationDate: date], ofItemAtPath: source.path)
-        let key = "org.quant.recovery.fixture"
+        let key = "org.omnideck.recovery.fixture"
         let attribute = Data("Synthetic metadata".utf8)
         let status = attribute.withUnsafeBytes { setxattr(source.path, key, $0.baseAddress, $0.count, 0, 0) }
         try check(status == 0, "Could not write the metadata fixture.")

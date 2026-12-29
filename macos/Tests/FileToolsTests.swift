@@ -1,4 +1,4 @@
-// Run with python3 macos/test.py QUANT.app --only FileToolsTests.
+// Run with python3 macos/test.py OmniDeck.app --only FileToolsTests.
 // Pass an existing scratch directory and, optionally, a local ffmpeg path for the video test.
 import Foundation
 import Darwin

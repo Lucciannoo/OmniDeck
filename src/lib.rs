@@ -337,14 +337,14 @@ mod tests {
         use crate::engine::{library, publish, tidy};
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
-        for f in ["QUANT Clip 1.mp4", "Quiver Recording 1.mp4", "QUANT Voice 1.wav", "holiday.mp4"] {
+        for f in ["OmniDeck Clip 1.mp4", "Quiver Recording 1.mp4", "OmniDeck Voice 1.wav", "holiday.mp4"] {
             std::fs::write(root.join(f), b"x").unwrap();
         }
         tidy(root);
-        assert!(root.join("Clips/QUANT Clip 1.mp4").is_file());
+        assert!(root.join("Clips/OmniDeck Clip 1.mp4").is_file());
         assert!(root.join("Recordings/Quiver Recording 1.mp4").is_file());
-        assert!(root.join("Voice/QUANT Voice 1.wav").is_file());
-        // Files QUANT did not name stay where the user put them.
+        assert!(root.join("Voice/OmniDeck Voice 1.wav").is_file());
+        // Files OmniDeck did not name stay where the user put them.
         assert!(root.join("holiday.mp4").is_file());
         let tmp = tempfile::tempdir().unwrap();
         let made = tmp.path().join("song - zvuk.mp3");
@@ -356,16 +356,16 @@ mod tests {
         assert!(list.iter().any(|e| e.kind == "voice"));
         let e = list.iter().find(|e| e.kind == "clip").unwrap();
         trash_entry(root, &e.path, e.size, e.modified, &root.join("cache")).unwrap();
-        assert!(!root.join("Clips/QUANT Clip 1.mp4").exists());
+        assert!(!root.join("Clips/OmniDeck Clip 1.mp4").exists());
     }
     #[test]
     fn branded_media_keeps_old_clips() {
         let d = tempfile::tempdir().unwrap();
         for (f, kind) in [
-            ("QUANT Clip 1.mp4", "clip"),
+            ("OmniDeck Clip 1.mp4", "clip"),
             ("Quiver Clip 1.mp4", "clip"),
             ("Quiver Recording 1.mp4", "recording"),
-            ("QUANT Recording 1.mkv", "recording"),
+            ("OmniDeck Recording 1.mkv", "recording"),
             ("Vectra Clip 1.mp4", "clip"),
         ] {
             std::fs::write(d.path().join(f), b"x").unwrap();
@@ -443,9 +443,9 @@ mod tests {
     }
     #[cfg(not(windows))]
     #[test]
-    #[ignore = "Opens the desktop's file manager; set QUANT_SHOW to a file"]
+    #[ignore = "Opens the desktop's file manager; set OMNIDECK_SHOW to a file"]
     fn show_in_file_manager() {
-        let file = std::env::var_os("QUANT_SHOW").unwrap();
+        let file = std::env::var_os("OMNIDECK_SHOW").unwrap();
         crate::system::explore(Path::new(&file), true).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
@@ -475,7 +475,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let folder = d.path().join("Downloads/Vectra");
         std::fs::create_dir_all(&folder).unwrap();
-        let f = folder.join("QUANT Clip č. 2.mp4");
+        let f = folder.join("OmniDeck Clip č. 2.mp4");
         std::fs::write(&f, b"disposable test").unwrap();
         let e = crate::engine::library(&folder).pop().unwrap();
         trash_entry(

@@ -1,7 +1,7 @@
 // Cargo tracks option_env! while compiling the generator itself. On macOS,
 // a restored checkout can predate the cached helper and its generated tables.
 #[cfg(target_os = "macos")]
-const _: Option<&str> = option_env!("QUANT_MAC_ENGINE_STAMP");
+const _: Option<&str> = option_env!("OMNIDECK_MAC_ENGINE_STAMP");
 
 fn main() {
     println!("cargo:rerun-if-changed=src/native/desktop.cpp");
@@ -17,9 +17,12 @@ fn main() {
     symbol_groups();
     #[cfg(windows)]
     {
+        println!("cargo:rerun-if-changed=icon.ico");
         let mut build = cc::Build::new();
         build
             .cpp(true)
+            // C++/WinRT can embed the SDK's absolute path, even in release mode.
+            .define("WINRT_NO_SOURCE_LOCATION", None)
             .file("src/native/desktop.cpp")
             .file("src/native/surface.cpp")
             .file("src/native/pulse.cpp")
@@ -65,9 +68,9 @@ fn main() {
         }
         winresource::WindowsResource::new()
             .set_icon("icon.ico")
-            .set("ProductName", "QUANT")
-            .set("FileDescription", "QUANT")
-            .set("OriginalFilename", "QUANT.exe")
+            .set("ProductName", "OmniDeck")
+            .set("FileDescription", "OmniDeck")
+            .set("OriginalFilename", "OmniDeck.exe")
             .compile()
             .unwrap();
     }

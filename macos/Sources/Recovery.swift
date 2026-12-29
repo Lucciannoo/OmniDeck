@@ -195,7 +195,7 @@ actor RecoveryDisk {
             return String(localized: "Apple and system apps are protected.")
         }
         if identifier == Bundle.main.bundleIdentifier?.lowercased() || path == Bundle.main.bundleURL.path {
-            return String(localized: "QUANT can’t move itself to the Trash.")
+            return String(localized: "OmniDeck can’t move itself to the Trash.")
         }
         guard app.binary != nil else { return String(localized: "The app’s executable could not be verified.") }
         let locations = ["/Applications", fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
@@ -368,7 +368,7 @@ actor RecoveryDisk {
             throw QError("Choose a folder, not a file or an app.")
         }
         guard fm.isWritableFile(atPath: destination.path) else {
-            throw QError("QUANT can’t write to this destination. Choose a folder you can save files in.")
+            throw QError("OmniDeck can’t write to this destination. Choose a folder you can save files in.")
         }
         return checked
     }

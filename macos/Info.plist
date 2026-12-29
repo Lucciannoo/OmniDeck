@@ -3,19 +3,19 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleName</key><string>QUANT</string>
-  <key>CFBundleDisplayName</key><string>QUANT</string>
-  <key>CFBundleIdentifier</key><string>org.quant-community.mac.alpha</string>
-  <key>CFBundleExecutable</key><string>QUANT</string>
+  <key>CFBundleName</key><string>OmniDeck</string>
+  <key>CFBundleDisplayName</key><string>OmniDeck</string>
+  <key>CFBundleIdentifier</key><string>com.github.Lucciannoo.OmniDeck.mac.alpha</string>
+  <key>CFBundleExecutable</key><string>OmniDeck</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.26.0</string>
   <key>CFBundleVersion</key><string>13</string>
-  <key>CFBundleIconFile</key><string>QUANT.icns</string>
+  <key>CFBundleIconFile</key><string>OmniDeck.icns</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSHumanReadableCopyright</key><string>© 2026 noqter and QUANT contributors · Independent macOS Alpha</string>
+  <key>NSHumanReadableCopyright</key><string>Based on QUANT © 2026 noqter and QUANT contributors · Independent macOS Alpha</string>
   <key>NSMicrophoneUsageDescription</key><string>Test your audio input, monitor your voice or add microphone audio to a recording you start.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Mix audio from selected apps, add Mac audio to a recording or send it to a phone you approve in Wi-Fi Speaker.</string>
   <key>NSScreenCaptureUsageDescription</key><string>Record or share the screen, take screenshots or read selected text. Wi-Fi Speaker uses this permission for Mac audio only.</string>

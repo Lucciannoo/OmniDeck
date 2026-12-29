@@ -1,16 +1,16 @@
 # Third-party components
 
-The MIT license in the project root covers original QUANT code. Third-party components keep their own licenses and copyright notices.
+OmniDeck derives from [QUANT v1.26.0](https://github.com/noqter/QUANT/tree/v1.26.0), copyright © 2026 noqter and QUANT contributors. The original MIT notice is included in LICENSE (LICENSE.txt in the Windows package). Third-party components keep their own licenses and copyright notices.
 
 ## Included source
 
-- The modified copy of eframe 0.31.1 is in [vendor/eframe](https://github.com/noqter/QUANT/tree/main/vendor/eframe) with its [MIT notice](https://github.com/noqter/QUANT/blob/main/vendor/eframe/LICENSE-MIT).
-- NVIDIA's [NVENC API header](https://github.com/noqter/QUANT/blob/main/src/native/nvEncodeAPI.h) contains its permission notice at the top of the file.
-- [Cargo.lock](https://github.com/noqter/QUANT/blob/main/Cargo.lock) pins Rust dependencies. Run `cargo metadata --locked --format-version 1` for their declared licenses and upstream repositories.
+- The modified copy of eframe 0.31.1 is in [vendor/eframe](https://github.com/Lucciannoo/OmniDeck/tree/main/vendor/eframe) with its [MIT notice](https://github.com/Lucciannoo/OmniDeck/blob/main/vendor/eframe/LICENSE-MIT).
+- NVIDIA's [NVENC API header](https://github.com/Lucciannoo/OmniDeck/blob/main/src/native/nvEncodeAPI.h) contains its permission notice at the top of the file.
+- [Cargo.lock](https://github.com/Lucciannoo/OmniDeck/blob/main/Cargo.lock) pins Rust dependencies. Run `cargo metadata --locked --format-version 1` for their declared licenses and upstream repositories.
 
 ## Runtime components
 
-The Windows package includes license files in the tools directory for FFmpeg, Node.js, yt-dlp, ONNX Runtime and nnnoiseless. Copies are in the [source repository](https://github.com/noqter/QUANT/tree/main/tools). The Microsoft Visual C++ runtime, U-2-Net model and other third-party files remain subject to their own terms.
+The Windows package includes license files in the tools directory for FFmpeg, Node.js, yt-dlp, ONNX Runtime and nnnoiseless. Copies are in the [source repository](https://github.com/Lucciannoo/OmniDeck/tree/main/tools). The Microsoft Visual C++ runtime, U-2-Net model and other third-party files remain subject to their own terms.
 
 Some features fetch additional components on first use, including [WinDivert](https://github.com/basil00/WinDivert/releases/tag/v2.2.2) and [Spleeter models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models). Review the applicable upstream terms before redistributing these components.
 
@@ -20,8 +20,8 @@ The native core includes the first-party Swift app, a PDF writer and a Rust help
 
 | Optional stage | Contents | Records |
 | --- | --- | --- |
-| [Phone and online helpers](macos/fetch-tools.sh) | Node.js and yt-dlp | `QUANT-Helper-Sources.txt` and bundled license files |
-| [Voice Split](macos/fetch-onnx.sh) | ONNX Runtime for Apple silicon and the int8 Spleeter two-stem models from sherpa-onnx | `QUANT-Voice-Split-Sources.txt`, model notices and ONNX Runtime licenses |
+| [Phone and online helpers](macos/fetch-tools.sh) | Node.js and yt-dlp | `OmniDeck-Helper-Sources.txt` and bundled license files |
+| [Voice Split](macos/fetch-onnx.sh) | ONNX Runtime for Apple silicon and the int8 Spleeter two-stem models from sherpa-onnx | `OmniDeck-Voice-Split-Sources.txt`, model notices and ONNX Runtime licenses |
 | [Media tools](macos/stage-ffmpeg15.py) | FFmpeg, ffprobe and the required dynamic libraries from pinned Homebrew bottles | `FFmpeg/README.txt`, `FFmpeg/bottles.json` and the staged license files |
 | [Local media alternative](macos/stage-ffmpeg.py) | A compatible local Homebrew toolchain with its dependency set | The notices and inventory produced for that specific build |
 

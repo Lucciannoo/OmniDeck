@@ -46,7 +46,7 @@ struct MicPanel: View {
                 if id == "narration" { narrationCopy }
             }
             if id == "voice" && !studio.modelFile {
-                Text("Pitch is in semitones. Effects apply to QUANT playback and saved files only.")
+                Text("Pitch is in semitones. Effects apply to OmniDeck playback and saved files only.")
                     .font(.callout).foregroundStyle(MacInk.hint)
             }
         }
@@ -100,9 +100,9 @@ struct MicPanel: View {
                     }
                     .controlSize(.small)
                 }
-                parameter(id == "microphone" ? "QUANT gain" : "Gain", $studio.tuning.gain, -20...24, "dB",
+                parameter(id == "microphone" ? "OmniDeck gain" : "Gain", $studio.tuning.gain, -20...24, "dB",
                           step: id == "narration" ? 0.5 : 1)
-                    .help("Adjust the sound level for QUANT playback and recordings.")
+                    .help("Adjust the sound level for OmniDeck playback and recordings.")
                 if id == "voice" {
                     parameter("Pitch", $studio.tuning.pitch, -12...12, "st")
                     parameter("Brightness", $studio.tuning.brightness, -12...12, "dB")
@@ -294,7 +294,7 @@ struct MicPanel: View {
 
     private var modelOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Start a trusted w-okada server on this Mac with an original synthetic voice. Set input and output to 48 kHz mono. The server and model are separate from QUANT.")
+            Text("Start a trusted w-okada server on this Mac with an original synthetic voice. Set input and output to 48 kHz mono. The server and model are separate from OmniDeck.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Text("127.0.0.1").monospaced()

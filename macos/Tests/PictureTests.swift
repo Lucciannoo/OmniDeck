@@ -1,5 +1,5 @@
-// Run with python3 macos/test.py QUANT.app --only PictureTests. Pass -outputDirectory /absolute/scratch/path.
-// Place quant-mac-engine in tools/ next to the test executable for WebP.
+// Run with python3 macos/test.py OmniDeck.app --only PictureTests. Pass -outputDirectory /absolute/scratch/path.
+// Place omnideck-mac-engine in tools/ next to the test executable for WebP.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -120,7 +120,7 @@ struct PictureTests {
     // Drawing into a premultiplied bitmap for comparison would hide loss at low alpha.
     static func straightAlpha(_ renderer: PictureRenderer, root: URL) async throws {
         let rgba = Data([13, 61, 93, 0, 68, 109, 161, 1, 200, 3, 70, 8, 205, 196, 8, 255])
-        let label = "quant-test-png-label"
+        let label = "omnideck-test-png-label"
         let source = root.appendingPathComponent("straight.png")
         let image = CGImage(width: 4, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 16,
                             space: rgb, bitmapInfo: .init(rawValue: CGImageAlphaInfo.last.rawValue),
@@ -296,14 +296,14 @@ struct PictureTests {
         try await encoders(renderer, root)
         try await foreground(renderer, root)
         let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
-        try check(!files.contains { $0.hasPrefix("QUANT-") }, "WebP scratch cleanup")
+        try check(!files.contains { $0.hasPrefix("OmniDeck-") }, "WebP scratch cleanup")
     }
 }
 
 private extension PictureTests {
     typealias Pixel = SIMD4<UInt8>
 
-    /// Decode from disk at full resolution, independent of QUANT's thumbnail path.
+    /// Decode from disk at full resolution, independent of OmniDeck's thumbnail path.
     struct Raster {
         let width: Int
         let height: Int

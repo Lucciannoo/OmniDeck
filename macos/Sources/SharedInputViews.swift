@@ -7,7 +7,7 @@ struct QRunningCopy: View {
 
     @ViewBuilder private var copyActions: some View {
         if let build = Q.build {
-            Text("QUANT · Build \(build)").fontWeight(.medium)
+            Text("OmniDeck · Build \(build)").fontWeight(.medium)
         }
         Button("Show in Finder", systemImage: "folder") { Q.reveal(app) }
         QCopyButton(text: app.path, title: String(localized: "Copy app path"))
@@ -21,7 +21,7 @@ struct QRunningCopy: View {
             }
             DisclosureGroup("Already enabled in Settings?") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("macOS can show an older build as enabled. Remove only the outdated QUANT entry with −. Use + and ⇧⌘G to add this copy, then check again.")
+                    Text("macOS can show an older build as enabled. Remove only the outdated OmniDeck entry with −. Use + and ⇧⌘G to add this copy, then check again.")
                         .fixedSize(horizontal: false, vertical: true)
                     Text(verbatim: app.path).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                 }.padding(.top, 4)
@@ -46,14 +46,14 @@ struct QAccessibilitySetup: View {
     private var instructions: String {
         if modern {
             if access == .pointer {
-                return String(localized: "Review QUANT under Privacy & Security → System & App Protection Override. System-wide control is powerful. Only allow it for an app you trust.")
+                return String(localized: "Review OmniDeck under Privacy & Security → System & App Protection Override. System-wide control is powerful. Only allow it for an app you trust.")
             }
             if access.applicationTarget != nil {
-                return String(localized: "In Privacy & Security → System & App Protection Override, allow QUANT to control just the app you selected.")
+                return String(localized: "In Privacy & Security → System & App Protection Override, allow OmniDeck to control just the app you selected.")
             }
-            return String(localized: "Review QUANT in Privacy & Security. This build cannot check access to an individual app.")
+            return String(localized: "Review OmniDeck in Privacy & Security. This build cannot check access to an individual app.")
         }
-        return String(localized: "Review this copy of QUANT under System Settings → Privacy & Security → Accessibility.")
+        return String(localized: "Review this copy of OmniDeck under System Settings → Privacy & Security → Accessibility.")
     }
 
     var body: some View {
@@ -81,7 +81,7 @@ struct QAccessibilitySetup: View {
                     Text("Open System Settings from the Apple menu and choose Privacy & Security.").font(.callout)
                 }
                 if checked && !granted {
-                    Text(hint?.explanation ?? String(localized: "macOS still blocks control of this app. Verify the selected app and the running copy of QUANT."))
+                    Text(hint?.explanation ?? String(localized: "macOS still blocks control of this app. Verify the selected app and the running copy of OmniDeck."))
                         .font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 QRunningCopy()

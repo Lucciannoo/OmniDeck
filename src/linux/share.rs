@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align2, Button, Context, CursorIcon, FontId, Margin, ProgressBar, RichText, Sense,
     Stroke, StrokeKind, TextEdit, Ui, vec2,
 };
-use quant::engine;
+use omnideck::engine;
 use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -297,8 +297,8 @@ impl Panel {
         ui.add_space(4.);
         ui.label(
             RichText::new(t(
-                "Nech QUANT spuštěný. Příjemce má 30 minut na zahájení stahování.",
-                "Keep QUANT running. The recipient has 30 minutes to start downloading.",
+                "Nech OmniDeck spuštěný. Příjemce má 30 minut na zahájení stahování.",
+                "Keep OmniDeck running. The recipient has 30 minutes to start downloading.",
             ))
             .size(12.)
             .color(MUTED),
@@ -373,8 +373,8 @@ impl Panel {
         let _ = en;
         ui.label(
             RichText::new(t(
-                "Nech QUANT spuštěný. Automatický náhled v chatu může odkaz spotřebovat. Pošli ho bez náhledu.",
-                "Keep QUANT running. Disable chat link previews so they don't use up the link.",
+                "Nech OmniDeck spuštěný. Automatický náhled v chatu může odkaz spotřebovat. Pošli ho bez náhledu.",
+                "Keep OmniDeck running. Disable chat link previews so they don't use up the link.",
             ))
             .size(12.)
             .color(MUTED),

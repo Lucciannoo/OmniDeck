@@ -136,7 +136,7 @@ enum PhonePage {
                     request.onload = () => request.status === 200 ? resolve() : failed();
                     request.onerror = request.ontimeout = request.onabort = failed;
                     request.open('POST', 'upload');
-                    request.setRequestHeader('X-Quant-Approval', token);
+                    request.setRequestHeader('X-OmniDeck-Approval', token);
                     request.timeout = 600000;
                     signal.addEventListener('abort', () => request.abort(), {once:true});
                     request.send(item);
@@ -161,8 +161,8 @@ enum PhonePage {
                     statusLine.textContent = \(script("Check code {code} on your Mac and allow once.")).replace('{code}',code);
                     statusLine.scrollIntoView({block:'nearest'});
                     const approval = await fetch('offer', {method:'POST', signal, headers:{
-                        'X-Quant-Code':code, 'X-Quant-Size':String(item.size),
-                        'X-Quant-Name':encodeURIComponent(text ? 'Text' : item.name)
+                        'X-OmniDeck-Code':code, 'X-OmniDeck-Size':String(item.size),
+                        'X-OmniDeck-Name':encodeURIComponent(text ? 'Text' : item.name)
                     }});
                     if (approval.status === 409) throw Error(\(script("A request is already open. Check your Mac and try again.")));
                     if (!approval.ok) throw Error(\(script("Request declined or expired. Try again on your Mac.")));
@@ -195,7 +195,7 @@ enum PhonePage {
         return Data("""
         <!doctype html><html lang="\(language)"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>QUANT · \(html("Local transfer"))</title><style>
+        <title>OmniDeck · \(html("Local transfer"))</title><style>
         *{box-sizing:border-box}body{color-scheme:dark;max-width:36rem;margin:auto;padding:2rem 1rem;background:#111719;color:#f8faf9;
         font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}header{font-weight:750;color:#7fe0bf;letter-spacing:.08em}
         main{background:#1b2326;border:1px solid #334044;border-radius:20px;margin-top:1.2rem;padding:1.2rem}
@@ -216,8 +216,8 @@ enum PhonePage {
           button{background:#006b52;color:white}#cancel,input::file-selector-button{background:#e2eeed;color:#173b35}
           :focus-visible{outline-color:#00634c}
         }
-        </style><header>QUANT</header><main>\(content)</main>
-        <footer>\(html("Local HTTP · Keep QUANT open on the Mac. Use a trusted network."))</footer></html>
+        </style><header>OmniDeck</header><main>\(content)</main>
+        <footer>\(html("Local HTTP · Keep OmniDeck open on the Mac. Use a trusted network."))</footer></html>
         """.utf8)
     }
 }

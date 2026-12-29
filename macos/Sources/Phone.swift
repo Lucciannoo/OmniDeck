@@ -152,7 +152,7 @@ private final class PhoneUpload {
         var staged = stage.dataURL
         var values = URLResourceValues()
         values.quarantineProperties = [
-            kLSQuarantineAgentNameKey as String: "QUANT",
+            kLSQuarantineAgentNameKey as String: "OmniDeck",
             kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload,
             kLSQuarantineTimeStampKey as String: Date()
         ]
@@ -221,7 +221,7 @@ struct PhoneTimeouts {
 // One serial queue owns the listener, all connections, permissions and file handles.
 // At most one transfer is in progress. A new server always gets a new capability URL.
 final class PhoneServer: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "app.quant.phone", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "app.omnideck.phone", qos: .userInitiated)
     private let address: String
     private let mode: PhoneTransfer
     private let lifetime: TimeInterval
@@ -440,7 +440,7 @@ final class PhoneServer: @unchecked Sendable {
         let route = String(request.path.dropFirst(prefix.count))
         if route == "upload", request.method == "POST", let grant,
            grant.expiry > .now(), grant.offer.peer == client.peer,
-           request.headers["x-quant-approval"] == grant.token,
+           request.headers["x-omnideck-approval"] == grant.token,
            request.length == grant.offer.size, client.buffer.count <= request.length {
             self.grant = nil
             transfer = client
@@ -464,12 +464,12 @@ final class PhoneServer: @unchecked Sendable {
         guard pending == nil, grant == nil, transfer == nil else { reject(client, "409 Conflict"); return }
         let fields = request.headers
         let minimum = mode.receivesText ? 1 : 0
-        guard let count = fields["x-quant-size"], count.allSatisfy(\.isNumber),
+        guard let count = fields["x-omnideck-size"], count.allSatisfy(\.isNumber),
               let size = Int(count), (minimum...limit).contains(size) else {
             reject(client, "413 Payload Too Large"); return
         }
-        guard let code = fields["x-quant-code"], code.count == 6, code.allSatisfy(\.isNumber),
-              let encoded = fields["x-quant-name"], encoded.utf8.count <= 1024,
+        guard let code = fields["x-omnideck-code"], code.count == 6, code.allSatisfy(\.isNumber),
+              let encoded = fields["x-omnideck-name"], encoded.utf8.count <= 1024,
               let name = encoded.removingPercentEncoding else { reject(client, "400 Bad Request"); return }
         let offer = PhoneOffer(peer: client.peer, code: code,
                                name: mode.receivesText ? "Text" : PhoneSource.cleanName(name), size: size)
@@ -518,7 +518,7 @@ final class PhoneServer: @unchecked Sendable {
                 let url = try upload.finish(name: offer.name)
                 client.upload = nil
                 publish(.receivedFile(url))
-                client.result = String(localized: "File saved in the QUANT output folder.")
+                client.result = String(localized: "File saved in the OmniDeck output folder.")
             case .receiveText:
                 guard let message = String(validating: client.buffer, as: UTF8.self) else {
                     client.result = String(localized: "The received text is not UTF-8.")

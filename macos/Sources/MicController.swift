@@ -131,7 +131,7 @@ final class MicController: ObservableObject {
                     let allowed = await authorize()
                     try Task.checkCancellation()
                     guard allowed else {
-                        throw QError("Allow QUANT to use the microphone in System Settings → Privacy & Security → Microphone.")
+                        throw QError("Allow OmniDeck to use the microphone in System Settings → Privacy & Security → Microphone.")
                     }
                     var settings = tuning
                     if calibrate { settings.listen = false }

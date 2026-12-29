@@ -50,7 +50,7 @@ struct BridgeMotionSample {
 
     var summary: String {
         let counts = seconds.map(String.init).joined(separator: ", ")
-        return String(localized: "QUANT · 10 s camera preview\n\(format)\n\(timing)\nFrames per second · \(counts)")
+        return String(localized: "OmniDeck · 10 s camera preview\n\(format)\n\(timing)\nFrames per second · \(counts)")
     }
 }
 

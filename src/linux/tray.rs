@@ -9,7 +9,7 @@ use ksni::{
     blocking::{Handle, TrayMethods},
     menu::{MenuItem, StandardItem},
 };
-use quant::system;
+use omnideck::system;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -74,17 +74,17 @@ impl Icon {
 }
 impl ksni::Tray for Icon {
     fn id(&self) -> String {
-        "quant-linux".into()
+        "omnideck-linux".into()
     }
     fn title(&self) -> String {
-        "QUANT".into()
+        "OmniDeck".into()
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         vec![pixels()]
     }
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: "QUANT".into(),
+            title: "OmniDeck".into(),
             ..Default::default()
         }
     }
@@ -177,7 +177,7 @@ impl Tray {
             else {
                 return;
             };
-            // The panel may start later than QUANT.
+            // The panel may start later than OmniDeck.
             let Ok(h) = icon.assume_sni_available(true).spawn() else {
                 return;
             };

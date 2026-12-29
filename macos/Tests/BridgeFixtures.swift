@@ -293,7 +293,7 @@ struct BridgeFixtures {
         try checkDisconnect(html)
         try checkMirrorProfiles()
         checkMirrorDecode(html)
-        let marker = "/*__QUANT_HOST__*/"
+        let marker = "/*__OMNIDECK_HOST__*/"
         for key in [marker, "__MODE__", "__LANG__", "__API__"] {
             for bad in [html + key, html.replacingOccurrences(of: key, with: "")] {
                 precondition((try? BridgeProtocol.mobilePage(bad, mode: .touchpad, typing: true)) == nil)
@@ -584,7 +584,7 @@ private final class LocalPhone {
             request.httpMethod = "POST"
             request.httpBody = data
             request.setValue(origin, forHTTPHeaderField: "Origin")
-            request.setValue(String(repeating: "a", count: 32), forHTTPHeaderField: "X-QUANT")
+            request.setValue(String(repeating: "a", count: 32), forHTTPHeaderField: "X-OmniDeck")
         }
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         let (body, response) = try await session.data(for: request)
@@ -612,7 +612,7 @@ private final class LocalPhone {
         precondition(code.utf8.count == 6 && code.allSatisfy(\.isNumber))
         try await request("put", data: Data([1, 2]), status: 403)
         try await request("speaker", data: Data("{}".utf8), status: 403)
-        try await request("pair", status: 409, headers: ["X-QUANT": String(repeating: "b", count: 32)])
+        try await request("pair", status: 409, headers: ["X-OmniDeck": String(repeating: "b", count: 32)])
         return code
     }
 
@@ -1362,7 +1362,7 @@ private enum BridgeLoopback {
         try capture.consume(soundSample(offset: 0, count: 2048, rate: 44_100), of: .audio)
         let (converted, _) = try await phone.nextData()
         precondition(converted.count == 7680 && capture.speakerStatus == .signal)
-        precondition(phone.page.contains("const quantMac="))
+        precondition(phone.page.contains("const omnideckMac="))
         let status = #"{"state":"playing","peak":31,"bufferMs":120,"seq":12}"#
         for bad in ["invalid", "{}", status.replacingOccurrences(of: "playing", with: "x"),
                     status.replacingOccurrences(of: "31", with: "103"), status.replacingOccurrences(of: "120", with: "-1")] {

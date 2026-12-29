@@ -212,7 +212,7 @@ struct FilesPanel: View {
                         }
                     }
                     if id == "duplicate" && similar {
-                        Text("Visual matches are approximate. QUANT compares thumbnails or three video frames. MKV, AVI and WebM may need FFmpeg.")
+                        Text("Visual matches are approximate. OmniDeck compares thumbnails or three video frames. MKV, AVI and WebM may need FFmpeg.")
                             .font(.callout).foregroundStyle(MacInk.hint).fixedSize(horizontal: false, vertical: true)
                     }
                 }

@@ -13,7 +13,7 @@ use super::{
     vibrance::{self, Shader},
 };
 use eframe::egui::{Button, ComboBox, Slider, TextEdit, Ui};
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -384,7 +384,7 @@ impl Wlr {
 pub enum Trouble {
     /// Another app holds the ramp.
     Busy,
-    /// Another app keeps changing what QUANT sets.
+    /// Another app keeps changing what OmniDeck sets.
     Contested,
     /// The compositor lets no app do it.
     Unsupported,
@@ -416,8 +416,8 @@ impl Trouble {
                 "Another app already controls the colours, such as gammastep. Close it first.",
             ),
             Self::Contested => t(
-                "Barvy pořád mění jiná aplikace, proto je QUANT nechal být.",
-                "Another app keeps changing the colours, so QUANT left them alone.",
+                "Barvy pořád mění jiná aplikace, proto je OmniDeck nechal být.",
+                "Another app keeps changing the colours, so OmniDeck left them alone.",
             ),
             Self::Unsupported => t(
                 "Barvy tohoto monitoru tu aplikace měnit nemohou.",
@@ -468,7 +468,7 @@ pub fn ask(argv: &[&str]) -> Result<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // If QUANT is killed, a change on its way must not arrive after the guard
+    // If OmniDeck is killed, a change on its way must not arrive after the guard
     // has put the old state back.
     // SAFETY: prctl is async-signal-safe.
     unsafe {
@@ -652,7 +652,7 @@ impl Keeper {
         Self { tx, answers }
     }
 }
-/// A monitor with colours of QUANT.
+/// A monitor with colours of OmniDeck.
 struct Shown {
     color: Color,
     report: Report,
@@ -969,8 +969,8 @@ impl Panel {
         ui.colored_label(
             MUTED,
             t(
-                "Barvy platí, dokud QUANT běží. Pak se vrátí původní.",
-                "Colours apply while QUANT is running. Then the earlier ones return.",
+                "Barvy platí, dokud OmniDeck běží. Pak se vrátí původní.",
+                "Colours apply while OmniDeck is running. Then the earlier ones return.",
             ),
         );
         if let Some(note) = note(desktop::current(), en) {
@@ -1092,7 +1092,7 @@ mod tests {
         .unwrap()
     }
 
-    /// A small QUANT without a window. Takes lines like `set 1 80 DP-1`
+    /// A small OmniDeck without a window. Takes lines like `set 1 80 DP-1`
     /// (preset or -, vibrance, monitor), `default DP-1` and `end`, and prints
     /// the answers. The end of the input ends it without `finish`.
     #[test]
@@ -1125,7 +1125,7 @@ mod tests {
         guard::finish();
     }
 
-    /// `QUANT_GUARD=path/to/quant-linux cargo test -- --ignored colours_return`
+    /// `OMNIDECK_GUARD=path/to/omnideck-linux cargo test -- --ignored colours_return`
     #[test]
     #[ignore = "Changes and restores the colours of the first monitor"]
     fn colours_return_after_default_exit_and_kill() {

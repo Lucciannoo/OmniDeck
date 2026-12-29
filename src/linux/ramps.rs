@@ -1,4 +1,4 @@
-//! Gamma ramps that stay on the screen after QUANT ends: RandR on X11 and
+//! Gamma ramps that stay on the screen after OmniDeck ends: RandR on X11 and
 //! mutter's D-Bus interface on GNOME. The curves are laid over the ramp found
 //! there, so a night light or a calibration keeps working underneath, and the
 //! guard puts that ramp back.
@@ -7,7 +7,7 @@ use super::{
     guard,
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
-use quant::engine::Result;
+use omnideck::engine::Result;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -92,12 +92,12 @@ fn same(a: &Ramp, b: &Ramp) -> bool {
         .all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 256))
 }
 
-/// The step of the guard. It touches only a ramp that QUANT has set.
+/// The step of the guard. It touches only a ramp that OmniDeck has set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Undo {
     server: Server,
     output: String,
-    /// The ramp before QUANT, packed.
+    /// The ramp before OmniDeck, packed.
     base: String,
     /// What is on the screen and what is about to replace it.
     colours: Vec<Color>,
@@ -150,7 +150,7 @@ struct Held {
     /// When something else replaced the ramp.
     resets: VecDeque<Instant>,
 }
-/// The ramps QUANT keeps on the screen.
+/// The ramps OmniDeck keeps on the screen.
 pub struct Ramps {
     server: Server,
     crtcs: Box<dyn Crtcs>,
@@ -195,7 +195,7 @@ impl Ramps {
             || self.crtcs.write(crtc, &ramp),
         );
         // Also after an error: a slow desktop may still do it, and then this
-        // ramp must not count as the one before QUANT.
+        // ramp must not count as the one before OmniDeck.
         let held = Held {
             base,
             color: *color,
@@ -303,7 +303,7 @@ pub(super) mod tests {
 
     // One test, because the pretended display is shared.
     #[test]
-    fn a_step_puts_back_only_what_quant_set() {
+    fn a_step_puts_back_only_what_omnideck_set() {
         let show = |r: Ramp| *RAMPS.lock().unwrap() = vec![r, neutral()];
         let shown = || RAMPS.lock().unwrap()[0].clone();
         let dark = super::super::colour::preset(2);

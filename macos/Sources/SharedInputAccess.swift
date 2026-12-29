@@ -1,5 +1,5 @@
 // The legacy C header exposes this option name as a mutable CFStringRef.
-// Read the framework constant only. QUANT never assigns to it.
+// Read the framework constant only. OmniDeck never assigns to it.
 @preconcurrency import var ApplicationServices.kAXTrustedCheckOptionPrompt
 import AppKit
 
@@ -17,7 +17,7 @@ enum QInputAccess: Equatable {
     /// Keep the user guidance and the actual AX request on the same
     /// capability check, including builds made with an older SDK.
     var applicationTarget: String? {
-        #if QUANT_AX_TARGETS
+        #if OMNIDECK_AX_TARGETS
         if #available(macOS 27.3, *), case let .buttons(id?) = self, !id.isEmpty { return id }
         #endif
         return nil
@@ -30,7 +30,7 @@ enum QInputAccess: Equatable {
         case .buttons:
             var options: [String: Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt]
             // The target key only exists in the macOS 27.3 SDK and later.
-            #if QUANT_AX_TARGETS
+            #if OMNIDECK_AX_TARGETS
             if #available(macOS 27.3, *), let bundleID = applicationTarget {
                 options[kAXTrustedCheckOptionTargetBundleIdentifier as String] = bundleID
             }
@@ -54,7 +54,7 @@ enum QPointerHint: Equatable {
 
     static func diagnose() -> Self {
         let any = AXIsProcessTrusted()
-        #if QUANT_AX_TARGETS
+        #if OMNIDECK_AX_TARGETS
         if #available(macOS 27.3, *) {
             let options: [String: Any] = [
                 kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false,
@@ -69,11 +69,11 @@ enum QPointerHint: Equatable {
     var explanation: String {
         switch self {
         case .unavailable:
-            String(localized: "macOS reports no input access for this copy of QUANT. A previous build can have the same name.")
+            String(localized: "macOS reports no input access for this copy of OmniDeck. A previous build can have the same name.")
         case .someApps:
             String(localized: "macOS reports app-specific access. Moving the pointer across apps requires permission to send system-wide events.")
         case .trusted:
-            String(localized: "macOS reports Accessibility access but still blocks pointer events. Quit and reopen this copy of QUANT, then check again.")
+            String(localized: "macOS reports Accessibility access but still blocks pointer events. Quit and reopen this copy of OmniDeck, then check again.")
         }
     }
 }

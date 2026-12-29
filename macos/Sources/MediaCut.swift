@@ -17,7 +17,7 @@ struct MediaCut {
 
     init(_ url: URL) async throws {
         guard url.isFileURL, Self.supports(url) else { throw QError("Choose a local video.") }
-        guard ["ffmpeg", "ffprobe", "quant-mac-engine"].allSatisfy({ Q.executable($0) != nil }) else {
+        guard ["ffmpeg", "ffprobe", "omnideck-mac-engine"].allSatisfy({ Q.executable($0) != nil }) else {
             throw QError("Trimming needs FFmpeg and ffprobe. Check the tools in Settings.")
         }
         let stamp = try Self.stamp(url)

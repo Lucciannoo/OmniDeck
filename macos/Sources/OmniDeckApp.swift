@@ -31,7 +31,7 @@ import SwiftUI
 }
 
 @main
-struct QuantMacApp: App {
+struct OmniDeckMacApp: App {
     @NSApplicationDelegateAdaptor(MacDelegate.self) private var appDelegate
     @StateObject private var model = MacWorkspace()
 
@@ -47,7 +47,7 @@ struct QuantMacApp: App {
                 if arguments.contains("--list-tools") {
                     for tool in catalog.tools { print([tool.id, tool.title, tool.panel?.rawValue ?? "", tool.info ?? ""].joined(separator: "\t")) }
                 } else {
-                    print("QUANT macOS \(Q.release) · \(catalog.tools.count) catalog entries · \(MacPanel.allCases.count) native panels")
+                    print("OmniDeck macOS \(Q.release) · \(catalog.tools.count) catalog entries · \(MacPanel.allCases.count) native panels")
                     for helper in AppHelper.all {
                         let name = helper.id
                         let found = Q.executable(name)
@@ -73,7 +73,7 @@ struct QuantMacApp: App {
     }
 
     var body: some Scene {
-        Window("QUANT", id: "main") {
+        Window("OmniDeck", id: "main") {
             MacRootView(model: model)
         }
         .windowStyle(.hiddenTitleBar)
@@ -105,7 +105,7 @@ struct QuantMacApp: App {
                 Button("Permissions…") { model.showingGuide = true }
                     .keyboardShortcut("?", modifiers: .command)
                 Divider()
-                Link("QUANT Project", destination: URL(string: "https://github.com/noqter/QUANT")!)
+                Link("OmniDeck Project", destination: URL(string: "https://github.com/Lucciannoo/OmniDeck")!)
             }
         }
     }

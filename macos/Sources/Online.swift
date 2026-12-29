@@ -117,7 +117,7 @@ struct OnlineTool {
         let invalid = QError("Enter a link to a single public video on \(site.name).")
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty, input.utf8.count <= 8192 else { throw invalid }
-        let reply = try await Q.run("quant-mac-engine", ["--download-plan", id, choice], input: Data(input.utf8))
+        let reply = try await Q.run("omnideck-mac-engine", ["--download-plan", id, choice], input: Data(input.utf8))
         guard let plan = try JSONDecoder().decode(Plan?.self, from: Data(reply.utf8)) else { throw invalid }
         return plan
     }
@@ -151,12 +151,12 @@ struct OnlineTool {
 /// A split download reports separate video and audio totals. A stream without
 /// Content-Length can report a misleading zero percent until the final packet.
 struct OnlineTransferProgress {
-    static let template = "download:QUANT:%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(info.vcodec)s|%(info.acodec)s"
+    static let template = "download:OmniDeck:%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(info.vcodec)s|%(info.acodec)s"
     let label: String
     let percent: Double?
 
     init?(_ line: String) {
-        guard line.hasPrefix("QUANT:") else { return nil }
+        guard line.hasPrefix("OmniDeck:") else { return nil }
         let fields = line.dropFirst(6).split(separator: "|", omittingEmptySubsequences: false)
         guard fields.count == 7, fields[0] == "downloading" || fields[0] == "finished" else { return nil }
         let amount = max(0, Int64(fields[1]) ?? 0)

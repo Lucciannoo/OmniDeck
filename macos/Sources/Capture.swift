@@ -82,7 +82,7 @@ struct CaptureSettings {
         (config.width, config.height) = try QShareSource.dimensions(
             for: size, density: density, maxEdge: limited ? min(maxEdge, Self.longEdge) : maxEdge,
             maxPixels: limited ? Self.longPixels : nil)
-        config.streamName = replay ? "QUANT Clipping" : "QUANT Recording"
+        config.streamName = replay ? "OmniDeck Clipping" : "OmniDeck Recording"
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(replay ? replayFrameRate : fps))
         config.showsCursor = cursor
         config.ignoreShadowsSingleWindow = true
@@ -285,7 +285,7 @@ struct CaptureSettings {
 // hand every new image straight to VideoToolbox. Only compressed video and PCM
 // audio enter the history. No replay data is written to disk before Save.
 final class CaptureReplay: NSObject, SCStreamOutput, @unchecked Sendable {
-    let queue = DispatchQueue(label: "QUANT.replay.capture", qos: .userInitiated)
+    let queue = DispatchQueue(label: "OmniDeck.replay.capture", qos: .userInitiated)
     private let history: CaptureHistory
     private let interval: CMTime
     private let historyDuration: Double
@@ -754,7 +754,7 @@ private final class CaptureMovieWriter: @unchecked Sendable {
         }
     }
 
-    private let queue = DispatchQueue(label: "QUANT.replay.export", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "OmniDeck.replay.export", qos: .userInitiated)
     private let writer: AVAssetWriter
     private var reader: AVAssetReader?
     private var tracks = [Track]()

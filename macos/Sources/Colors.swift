@@ -67,7 +67,7 @@ struct QColorRGB: Equatable, Sendable {
             func mix(_ component: UInt8) -> UInt8 {
                 let target = step < 0 ? 0 : 255
                 let value = Int(component) * (6 - abs(step)) + target * abs(step)
-                // Match QUANT's original conversion to an 8-bit channel, which
+                // Match OmniDeck's original conversion to an 8-bit channel, which
                 // drops the fractional part after mixing each sixth.
                 return UInt8(value / 6)
             }
@@ -148,13 +148,13 @@ struct QColorOutput: Sendable {
     }
 
     static func contrast(_ text: QColorRGB, _ background: QColorRGB) -> Self {
-        let css = ".quant-text {\n  color: \(text.hex);\n  background-color: \(background.hex);\n}"
+        let css = ".omnideck-text {\n  color: \(text.hex);\n  background-color: \(background.hex);\n}"
         return Self(name: "Contrast", values: [text, background], css: css)
     }
 
     static func gradient(_ start: QColorRGB, _ end: QColorRGB, angle: Int) -> Self {
         let expression = "linear-gradient(\(angle)deg, \(start.hex), \(end.hex))"
-        let css = ".quant-gradient {\n  background: \(expression);\n}"
+        let css = ".omnideck-gradient {\n  background: \(expression);\n}"
         return Self(name: "Gradient", values: [start, end], css: css, expression: expression)
     }
 

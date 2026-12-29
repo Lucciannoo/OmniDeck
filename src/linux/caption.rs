@@ -4,7 +4,7 @@
 //! Linux has no way to keep a window out of screenshots, so the caption stays
 //! outside the area being read. When that area leaves no free strip, the
 //! caption is painted over in the captured picture before OCR sees it.
-use quant::engine::Result;
+use omnideck::engine::Result;
 use std::{
     cell::Cell,
     sync::{
@@ -601,7 +601,7 @@ mod tests {
     }
 
     /// Shows a caption on the current desktop to look at:
-    /// `QUANT_TEXT=Ahoj cargo test --bin quant-linux caption_by_hand -- --ignored`
+    /// `OMNIDECK_TEXT=Ahoj cargo test --bin omnideck-linux caption_by_hand -- --ignored`
     #[test]
     #[ignore = "shows a caption on the current desktop"]
     fn caption_by_hand() {
@@ -623,7 +623,7 @@ mod tests {
         );
         let active = Arc::new(AtomicBool::new(true));
         let caption = Caption::start(part(0., 0., 1., 0.4), size, active);
-        caption.show(&std::env::var("QUANT_TEXT").unwrap_or_else(|_| "QUANT".into()));
+        caption.show(&std::env::var("OMNIDECK_TEXT").unwrap_or_else(|_| "OmniDeck".into()));
         thread::sleep(Duration::from_secs(10));
         assert_eq!(caption.problem(), None);
     }

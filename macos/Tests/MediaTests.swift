@@ -3,7 +3,7 @@ import Foundation
 import CoreGraphics
 
 // Run via macos/test.py --only MediaTests. The test tools directory supplies the
-// packaged QUANT engine and FFmpeg. --models adds Spleeter.
+// packaged OmniDeck engine and FFmpeg. --models adds Spleeter.
 @main
 enum MediaTests {
     static func main() async throws {
@@ -67,7 +67,7 @@ enum MediaTests {
         }
         let fm = FileManager.default
         let scratch = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        let dir = (scratch ?? fm.temporaryDirectory).appendingPathComponent("quant-media-tests-\(UUID())")
+        let dir = (scratch ?? fm.temporaryDirectory).appendingPathComponent("omnideck-media-tests-\(UUID())")
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: dir) }
         try await partialPublication(in: dir)
@@ -77,7 +77,7 @@ enum MediaTests {
         precondition(!MediaJob.needsEngine(for: "voicesplit", option: "stereo"))
         let missingSource = dir.appendingPathComponent("Local sample.wav")
         try Data([1]).write(to: missingSource)
-        if Q.executable("quant-mac-engine") == nil {
+        if Q.executable("omnideck-mac-engine") == nil {
             let job = MediaJob(tool: preset("mono"), source: missingSource, value: "mix", output: dir)
             do {
                 _ = try await job.export()
@@ -90,10 +90,10 @@ enum MediaTests {
             print("Media policy and publication checks passed.")
             return
         }
-        guard Q.executable("quant-mac-engine") != nil, Q.executable("ffmpeg") != nil,
+        guard Q.executable("omnideck-mac-engine") != nil, Q.executable("ffmpeg") != nil,
               Q.executable("ffprobe") != nil else {
             print("Media policy and publication checks passed.")
-            print("SKIP check · Media codec checks require the QUANT engine, FFmpeg and FFprobe.")
+            print("SKIP check · Media codec checks require the OmniDeck engine, FFmpeg and FFprobe.")
             return
         }
         let source = dir.appendingPathComponent("Ünicode & 'spaces' [1].mp4")
@@ -218,7 +218,7 @@ enum MediaTests {
                   ("extract", "flac"), ("extract", "wav"), ("mono", "right"),
                   ("reframe", "center"), ("voicesplit", "stereo"), ("mega", "mp3:small"), ("mega", "jpg:high")]
         if models {
-            _ = try await Q.run("quant-mac-engine", ["--check", "voicesplit"])
+            _ = try await Q.run("omnideck-mac-engine", ["--check", "voicesplit"])
             cases.append(("voicesplit", "three"))
         }
         var outputs = Set<URL>()
@@ -1102,7 +1102,7 @@ private extension MediaContentTests {
         try await ff(["-i", short.path, "-t", "0.012", tick.path])
         try await expectFailure(job("tempo", "half", tick, to: skipped), containing: "too short")
         let lost = try FileManager.default.subpathsOfDirectory(atPath: skipped.path)
-        try require(!lost.contains { $0.hasSuffix(".mp3") || $0.contains(".quant-") },
+        try require(!lost.contains { $0.hasSuffix(".mp3") || $0.contains(".omnideck-") },
                     "Unmeasurable audio produced an export or left temporary files")
         let noise = dir.appendingPathComponent("Steady noise.wav")
         try await ff(["-f", "lavfi", "-i", "anoisesrc=color=white:seed=14:sample_rate=48000:amplitude=0.004:duration=4", noise.path])
@@ -1146,7 +1146,7 @@ private extension MediaContentTests {
         try await expectFailure(job("mono", "right", quiet), containing: "no right channel")
         try await expectFailure(job("voicesplit", "stereo", quiet), containing: "stereo")
         let leftovers = try FileManager.default.subpathsOfDirectory(atPath: failed.path)
-        try require(!leftovers.contains { $0.hasSuffix(".mp3") || $0.contains(".quant-") },
+        try require(!leftovers.contains { $0.hasSuffix(".mp3") || $0.contains(".omnideck-") },
                     "Shorten pauses published an empty MP3 or left temporary files")
         print(String(format: "Pauses 4 → %.3f s, silent input rejected without output.", duration))
     }
@@ -1169,7 +1169,7 @@ private extension MediaContentTests {
         }
         let paths = try FileManager.default.subpathsOfDirectory(atPath: folder.path)
         try require(failed[empty]?.contains("no audio samples") == true && split.count == 2 &&
-                    paths.filter { $0.hasSuffix(".flac") }.count == 2 && !paths.contains { $0.contains(".quant-") },
+                    paths.filter { $0.hasSuffix(".flac") }.count == 2 && !paths.contains { $0.contains(".omnideck-") },
                     "Stereo split should reject an empty track and save both tracks for the next file")
         let dialogue = try await samples(split[0])
         let rest = try await samples(split[1])
@@ -1260,7 +1260,7 @@ private extension MediaContentTests {
         while ContinuousClock.now - start < .seconds(8), failed == 0, saved.count < 2 {
             if started == [1, 2], encodingVideo() {
                 sawEncoder = true
-                exposedPartial = try fm.subpathsOfDirectory(atPath: folder.path).contains { $0.contains(".quant-") || $0.hasSuffix(".mp4") }
+                exposedPartial = try fm.subpathsOfDirectory(atPath: folder.path).contains { $0.contains(".omnideck-") || $0.hasSuffix(".mp4") }
                 break
             }
             try await Task.sleep(for: .milliseconds(5))
@@ -1271,7 +1271,7 @@ private extension MediaContentTests {
         let paths = try fm.subpathsOfDirectory(atPath: folder.path)
         try require(sawEncoder && !exposedPartial && started == [1, 2] && failed == 0 && saved.count == 1 &&
                     paths.filter { $0.hasSuffix(".png") }.count == 1 &&
-                    !paths.contains { $0.contains(".quant-") || $0.hasSuffix(".mp4") },
+                    !paths.contains { $0.contains(".omnideck-") || $0.hasSuffix(".mp4") },
                     "Cancelling an in-flight batch leaked staged files or started the next item")
         let first = try await pixels(saved[0])
         try require(first.near(0xffff00, at: 0), "Cancelling the second item damaged an earlier export")

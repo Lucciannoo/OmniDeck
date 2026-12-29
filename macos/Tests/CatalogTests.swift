@@ -627,7 +627,7 @@ import AppKit
         precondition(Q.executable("/usr/bin") == nil)
         precondition(Q.executable("/usr/bin/env") != nil)
         precondition(Set(helpers.map(\.id)).count == helpers.count)
-        precondition(Set(helpers.filter(\.required).map(\.id)) == ["quant-mac-engine", "quant-mac-pdf"])
+        precondition(Set(helpers.filter(\.required).map(\.id)) == ["omnideck-mac-engine", "omnideck-mac-pdf"])
         for item in helpers where item.required {
             precondition(Q.executable(item.id)?.deletingLastPathComponent().path == Q.toolDirectory?.path)
         }
@@ -635,8 +635,8 @@ import AppKit
         try favoriteFolders(catalog)
         if let flag = CommandLine.arguments.firstIndex(of: "--language") {
             let language = CommandLine.arguments[flag + 1]
-            precondition(helpers.first { $0.id == "quant-mac-pdf" }?.title ==
-                (language == "de" ? "QUANT-PDF-Export" : "QUANT PDF export"))
+            precondition(helpers.first { $0.id == "omnideck-mac-pdf" }?.title ==
+                (language == "de" ? "OmniDeck-PDF-Export" : "OmniDeck PDF export"))
             let labels = BridgeProtocol.phoneLabels()
             if language == "de" {
                 precondition(labels?["Disconnect"] == "Trennen")
@@ -822,7 +822,7 @@ import AppKit
         let first = try Q.uniqueOutput("../Test/unsafe:name", ext: "txt")
         let second = try Q.uniqueOutput("../Test/unsafe:name", ext: "txt")
         precondition(first != second && first.deletingLastPathComponent().standardizedFileURL == output.standardizedFileURL)
-        try Data("QUANT sample".utf8).write(to: first, options: .withoutOverwriting)
+        try Data("OmniDeck sample".utf8).write(to: first, options: .withoutOverwriting)
         try FileManager.default.createSymbolicLink(at: second, withDestinationURL: first)
         defer { try? FileManager.default.removeItem(at: second); try? FileManager.default.removeItem(at: first) }
         precondition(ResultFile.canOpen(first))
@@ -831,7 +831,7 @@ import AppKit
         precondition(!ResultFile.canOpen(URL(string: "https://example.org/file.pdf")!))
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: first.path)
         precondition(!ResultFile.canOpen(first))
-        let marker = "QUANT_TEST_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let marker = "OMNIDECK_TEST_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         guard setenv(marker, "parent-only", 1) == 0 else { fatalError("cannot set test marker") }
         defer { unsetenv(marker) }
         let envCheck = try await Q.run("/bin/sh", ["-c", """

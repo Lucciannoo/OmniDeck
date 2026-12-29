@@ -23,11 +23,11 @@ jobs:
       - name: Test the shared engine
         # tests::pictures needs ONNX Runtime and the U-2-Net model.
         env:
-          QUANT_DOCS: 1
+          OMNIDECK_DOCS: 1
         run: cargo test --locked --lib -- --skip tests::pictures
       - name: Test the Linux app
         if: ${{ !cancelled() }}
-        run: cargo test --locked --bin quant-linux
+        run: cargo test --locked --bin omnideck-linux
       - name: Download linuxdeploy
         env:
           URL: https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
@@ -40,10 +40,10 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
         run: |
-          desktop-file-validate packaging/linux/quant-linux.desktop
+          desktop-file-validate packaging/linux/omnideck-linux.desktop
           LINUXDEPLOY="$RUNNER_TEMP/linuxdeploy" packaging/linux/build-appimage.sh
-          dist/QUANT-*-x86_64.AppImage --version
-          dist/QUANT-*-x86_64.AppImage --list-tools
+          dist/OmniDeck-*-x86_64.AppImage --version
+          dist/OmniDeck-*-x86_64.AppImage --list-tools
       - name: Open the window
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
@@ -52,11 +52,11 @@ jobs:
           Xvfb :9 -screen 0 1280x800x24 &
           sleep 2
           export DISPLAY=:9
-          dist/QUANT-*-x86_64.AppImage &
+          dist/OmniDeck-*-x86_64.AppImage &
           app=$!
           sleep 15
           kill -0 "$app"
-          xdotool search --name QUANT
+          xdotool search --name OmniDeck
           import -window root dist/window.png
           kill "$app"
           # An empty screen has a single colour.
@@ -68,7 +68,7 @@ jobs:
           path: dist/window.png
       - uses: actions/upload-artifact@v4
         with:
-          name: QUANT-linux-x86_64
+          name: OmniDeck-linux-x86_64
           path: dist/*.AppImage
           if-no-files-found: error
   start:
@@ -79,7 +79,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: QUANT-linux-x86_64
+          name: OmniDeck-linux-x86_64
       - name: Start the AppImage like a user
         run: |
           sudo apt-get update
@@ -88,10 +88,10 @@ jobs:
           Xvfb :9 -screen 0 1280x800x24 &
           sleep 2
           export DISPLAY=:9
-          chmod +x QUANT-*.AppImage
-          ./QUANT-*.AppImage &
+          chmod +x OmniDeck-*.AppImage
+          ./OmniDeck-*.AppImage &
           sleep 15
-          xdotool search --name QUANT
+          xdotool search --name OmniDeck
           import -window root window.png
           test "$(identify -format %k window.png)" -gt 100
       - uses: actions/upload-artifact@v4

@@ -207,7 +207,7 @@ struct PaperTests {
         canvas.fill(CGRect(x: 900, y: 0, width: 300, height: 800))
         guard let encoder = CGImageDestinationCreateWithURL(input as CFURL, UTType.jpeg.identifier as CFString, 1, nil),
               let image = canvas.makeImage() else { throw QError("Camera JPEG encoder") }
-        let marker = "QUANT-CAMERA-METADATA-TEST"
+        let marker = "OmniDeck-CAMERA-METADATA-TEST"
         let options: [CFString: Any] = [
             kCGImagePropertyOrientation: 6,
             kCGImageDestinationLossyCompressionQuality: 0.78,
@@ -367,7 +367,7 @@ struct PaperTests {
         try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false,
                                                  attributes: [.posixPermissions: 0o700])
         let request = try JSONEncoder().encode(PaperPDF.Request.compress(letter))
-        let response = try await Q.bytes("quant-mac-pdf", [stage.path], input: request)
+        let response = try await Q.bytes("omnideck-mac-pdf", [stage.path], input: request)
         guard case let .saved(id) = try JSONDecoder().decode(PaperPDF.Reply.self, from: response)
         else { throw QError(verbatim: "Could not compress embedded font fixture") }
         let output = stage.appendingPathComponent(id.uuidString).appendingPathComponent("result.pdf")
@@ -583,7 +583,7 @@ struct PaperTests {
         for directory in [stage, link] {
             try fm.setAttributes([.posixPermissions: directory == link ? 0o700 : 0o755], ofItemAtPath: stage.path)
             let request = try JSONEncoder().encode(PaperPDF.Request.compress(source))
-            let json = try await Q.bytes("quant-mac-pdf", [directory.path], input: request)
+            let json = try await Q.bytes("omnideck-mac-pdf", [directory.path], input: request)
             guard case .failed(.write) = try JSONDecoder().decode(PaperPDF.Reply.self, from: json) else {
                 throw QError("PDF helper should reject a shared or linked workspace")
             }
@@ -593,7 +593,7 @@ struct PaperTests {
         let missing = root.appendingPathComponent("missing.pdf")
         let files = [missing] + Array(repeating: source, count: 1000)
         let request = try JSONEncoder().encode(PaperPDF.Request.merge(files, readOnlyForms: false))
-        let data = try await Q.bytes("quant-mac-pdf", [stage.path], input: request)
+        let data = try await Q.bytes("omnideck-mac-pdf", [stage.path], input: request)
         guard case .failed(.unreadable("missing.pdf")) = try JSONDecoder().decode(PaperPDF.Reply.self, from: data) else {
             throw QError("Failed to deliver a large PDF selection")
         }

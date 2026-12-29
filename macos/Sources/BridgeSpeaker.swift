@@ -64,11 +64,11 @@ struct BridgeSpeakerHealth {
 
         switch mac {
         case .waiting:
-            return String(localized: "Start audio in another Mac app. If this stays here, check Screen & System Audio Recording for QUANT.")
+            return String(localized: "Start audio in another Mac app. If this stays here, check Screen & System Audio Recording for OmniDeck.")
         case .decodeError:
-            return String(localized: "QUANT can’t read the current audio format. Try another Mac audio output, then reconnect.")
+            return String(localized: "OmniDeck can’t read the current audio format. Try another Mac audio output, then reconnect.")
         case .silent:
-            return String(localized: "Check the playing app’s volume or try another source. QUANT’s own sound is excluded.")
+            return String(localized: "Check the playing app’s volume or try another source. OmniDeck’s own sound is excluded.")
         case .signal:
             if phone == .playing {
                 return String(localized: "Still quiet? Tap Test phone sound. Check media volume and the phone’s Bluetooth or AirPlay output.")

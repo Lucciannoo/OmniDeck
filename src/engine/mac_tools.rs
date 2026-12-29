@@ -35,7 +35,7 @@ pub(crate) fn model_root(name: &str) -> PathBuf {
         return bundled;
     }
     env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-        .map(|p| p.join("Library/Application Support/QUANT/tools"))
+        .map(|p| p.join("Library/Application Support/OmniDeck/tools"))
         .unwrap_or(bundled)
 }
 

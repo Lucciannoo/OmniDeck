@@ -1,6 +1,6 @@
 // Measure arrivals, never the FPS reported by the sender. No camera, microphone,
 // screen capture, on-screen window, external network or OBS installation needed.
-// Run with python3 macos/test.py QUANT.app --only CameraStreamTests. -D ALPHA2_BASELINE runs the earlier
+// Run with python3 macos/test.py OmniDeck.app --only CameraStreamTests. -D ALPHA2_BASELINE runs the earlier
 // published-preview API and reports its measurements without enforcing new targets.
 // -D CAMERA_VIDEO_TESTS shares these helpers with CameraVideoTests.swift.
 import AppKit
@@ -200,7 +200,7 @@ final class Phone: @unchecked Sendable {
         request.httpMethod = "POST"
         request.httpBody = bytes
         request.setValue(origin, forHTTPHeaderField: "Origin")
-        request.setValue(String(repeating: "d", count: 32), forHTTPHeaderField: "X-QUANT")
+        request.setValue(String(repeating: "d", count: 32), forHTTPHeaderField: "X-OmniDeck")
         if sequence > 0 { request.setValue(String(sequence), forHTTPHeaderField: "X-Sequence") }
         if let previous { request.setValue(String(previous), forHTTPHeaderField: "X-Previous") }
         if reset { request.setValue("1", forHTTPHeaderField: "X-Reset") }
@@ -310,7 +310,7 @@ final class MJPEG: @unchecked Sendable {
 
     func read(_ consume: (Data, Double) throws -> Void) throws {
         while let part = try header() {
-            guard part.hasPrefix("--quantframe"), part.contains("image/jpeg"),
+            guard part.hasPrefix("--omnideckframe"), part.contains("image/jpeg"),
                   let field = part.components(separatedBy: "Content-Length: ").last,
                   let length = Int(field.components(separatedBy: "\r\n")[0]), (1...640_000).contains(length) else {
                 throw QError("Bad MJPEG part header.")
@@ -551,7 +551,7 @@ struct CameraStreamTests {
             for height in [540, 720] {
                 let metrics = try await measure(height: height)
                 results.append(metrics)
-                if let path = ProcessInfo.processInfo.environment["QUANT_CAMERA_TRACE"] {
+                if let path = ProcessInfo.processInfo.environment["OMNIDECK_CAMERA_TRACE"] {
                     try JSONEncoder().encode(results).write(to: URL(fileURLWithPath: path), options: .atomic)
                 }
                 try report(metrics)

@@ -1,4 +1,4 @@
-// Run with python3 macos/test.py QUANT.app --only ScreenTests. Pass an existing scratch directory.
+// Run with python3 macos/test.py OmniDeck.app --only ScreenTests. Pass an existing scratch directory.
 // Capture commands are intercepted. No real display, pasteboard or downloads.
 import AppKit
 import CoreText

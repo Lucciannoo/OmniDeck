@@ -5,7 +5,7 @@ import Combine
 /// Resuming a sensitive session requires a new user action.
 enum QSession {
     // AppKit sends willTerminate only after outstanding quit replies arrive.
-    static let quitRequested = Notification.Name("QUANT.quitRequested")
+    static let quitRequested = Notification.Name("OmniDeck.quitRequested")
     static let interruptions = [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification,
                                 NSWorkspace.screensDidSleepNotification]
 

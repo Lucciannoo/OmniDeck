@@ -39,8 +39,8 @@ private struct MacGlassKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    @Entry var quantGlassTint: Color? = nil
-    var quantGlass: Bool {
+    @Entry var omnideckGlassTint: Color? = nil
+    var omnideckGlass: Bool {
         get { self[MacGlassKey.self] }
         set { self[MacGlassKey.self] = newValue }
     }
@@ -49,8 +49,8 @@ extension EnvironmentValues {
 /// Keep content identity stable across theme changes. A panel may own a
 /// running operation and a field may be the window's first responder.
 private struct NavigationSurface: ViewModifier {
-    @Environment(\.quantGlass) private var enabled
-    @Environment(\.quantGlassTint) private var tint
+    @Environment(\.omnideckGlass) private var enabled
+    @Environment(\.omnideckGlassTint) private var tint
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let radius: CGFloat
@@ -84,7 +84,7 @@ extension View {
 /// Keep headers outside the scroll view. A safe-area inset still allows
 /// rows to scroll behind the hidden title bar, above the visible controls.
 struct MacBarBackground: View {
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -120,7 +120,7 @@ struct MacWindowSurface: ViewModifier {
 
 struct MacBarButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovered = false
     func makeBody(configuration: Configuration) -> some View {
@@ -146,7 +146,7 @@ struct MacSearchField: View {
     var submit: () -> Void = {}
     @FocusState private var localFocus: Bool
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {

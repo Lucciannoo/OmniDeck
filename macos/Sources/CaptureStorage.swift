@@ -2,22 +2,22 @@ import Darwin
 import Foundation
 
 // Only this private namespace is inspected for interrupted sessions. A locked
-// marker keeps another running QUANT instance out of the recovery list.
+// marker keeps another running OmniDeck instance out of the recovery list.
 final class CaptureRecordingStage: Sendable {
     enum Kind: Sendable {
         case screen, microphone
 
         fileprivate var rootName: String {
             switch self {
-            case .screen: ".quant-recordings"
-            case .microphone: ".quant-microphone-recordings"
+            case .screen: ".omnideck-recordings"
+            case .microphone: ".omnideck-microphone-recordings"
             }
         }
 
         fileprivate var rootTag: String {
             switch self {
-            case .screen: "QUANT recording staging v1\n"
-            case .microphone: "QUANT microphone staging v1\n"
+            case .screen: "OmniDeck recording staging v1\n"
+            case .microphone: "OmniDeck microphone staging v1\n"
             }
         }
 
@@ -33,8 +33,8 @@ final class CaptureRecordingStage: Sendable {
         }
     }
 
-    private static let rootMarker = ".quant-owner-v1"
-    private static let sessionMarker = ".quant-session-v1"
+    private static let rootMarker = ".omnideck-owner-v1"
+    private static let sessionMarker = ".omnideck-session-v1"
     private static let tailName = "tail.mp4"
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
     private static let fileFlags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
@@ -84,7 +84,7 @@ final class CaptureRecordingStage: Sendable {
     }
 
     private static func tag(_ id: String) -> String {
-        "QUANT recording session v1\n\(id)\n"
+        "OmniDeck recording session v1\n\(id)\n"
     }
 
     private static func matchesMarker(_ fd: Int32, tag: String) -> Bool {

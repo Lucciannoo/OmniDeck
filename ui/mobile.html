@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>QUANT</title>
+<title>OmniDeck</title>
 <style>
 *{box-sizing:border-box}body{margin:auto;max-width:680px;background:#0d0d11;color:white;font:16px system-ui;padding:20px}
 /* Avoid the status-bar and bottom gesture strips at the scroll limits. */
@@ -85,7 +85,7 @@ body:has(main:not([hidden]) #deck:not([hidden])){background:radial-gradient(elli
   .touch-page #editing{grid-column:1/-1;margin-top:24px}
 }
 </style>
-<header><strong>✥ &nbsp;QUANT</strong><button id="end"></button></header>
+<header><strong>✥ &nbsp;OmniDeck</strong><button id="end"></button></header>
 <h1 id="title"></h1><p id="status"></p><b id="code"></b><main hidden id="main">
 <section id="touchpad"><div id="pad">Touchpad</div><div class="row"><button data-k="left">L</button><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="right">R</button></div>
 <div class="row"><button data-k="prev">⏮</button><button data-k="play">⏯</button><button data-k="next">⏭</button><button data-k="less">−</button><button data-k="more">+</button></div>
@@ -103,14 +103,14 @@ body:has(main:not([hidden]) #deck:not([hidden])){background:radial-gradient(elli
 'use strict';
 // The standard page runs as-is on Windows and Linux. A desktop build can
 // supply presentation options and an optional codec here before pairing.
-/*__QUANT_HOST__*/
-const macSettings=typeof quantMac==='undefined'?null:quantMac;
+/*__OMNIDECK_HOST__*/
+const macSettings=typeof omnideckMac==='undefined'?null:omnideckMac;
 if(macSettings)document.documentElement.lang=macSettings.lang;
 const label=en=>macSettings?.labels[en]??(macSettings?en.replace(/\bPC\b/g,'Mac'):en);
 const api='__API__',mode='__MODE__', el=id=>document.getElementById(id);
 const t=(cs,en)=>document.documentElement.lang==='cs'?cs:label(en);
 const statusLine=s=>el('status').textContent=s;
-el('title').textContent=label(({deck:'QUANT Deck',portal:'QUANT Portal',speaker:'Wi-Fi Speaker',touchpad:'Remote Touchpad',clipboard:'Universal Clipboard',second:'Virtual Display',wificam:'Virtual Camera',wifimic:'Virtual Microphone'})[mode]);
+el('title').textContent=label(({deck:'OmniDeck Remote',portal:'OmniDeck Portal',speaker:'Wi-Fi Speaker',touchpad:'Remote Touchpad',clipboard:'Universal Clipboard',second:'Virtual Display',wificam:'Virtual Camera',wifimic:'Virtual Microphone'})[mode]);
 el('end').textContent=t('Odpojit','Disconnect');
 const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 let alive=true,stream,audio,processor,front=false,live=false,seqMedia=0,resolution=0;
@@ -119,12 +119,12 @@ const cancellation=()=>typeof AbortController==='function'?new AbortController()
 const mediaRead=cancellation();
 let browser='';
 if(location.pathname.startsWith('/open/'))try{
- browser=localStorage.getItem('quant-device')||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
- localStorage.setItem('quant-device',browser);
+ browser=localStorage.getItem('omnideck-device')||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+ localStorage.setItem('omnideck-device',browser);
 }catch{}
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function request(action,body,extra={},signal){
-  const res=await fetch(api+action,{method:'POST',headers:{'X-QUANT':id,...extra},body,signal,cache:'no-store'});
+  const res=await fetch(api+action,{method:'POST',headers:{'X-OmniDeck':id,...extra},body,signal,cache:'no-store'});
   if(!res.ok)throw Error(res.status);return res
 }
 function halt(){
@@ -146,10 +146,10 @@ function end(){
   const display=el('display');
   if(display.src)URL.revokeObjectURL(display.src);
   display.removeAttribute('src');
-  statusLine(location.pathname.startsWith('/open/')?t('Odpojeno. Spusť párování v QUANT a obnov stránku.','Disconnected. Start pairing in QUANT and reload.'):t('Odpojeno. Vytvoř nový QR kód v QUANT.','Disconnected. Create a new code in QUANT.'));
+  statusLine(location.pathname.startsWith('/open/')?t('Odpojeno. Spusť párování v OmniDeck a obnov stránku.','Disconnected. Start pairing in OmniDeck and reload.'):t('Odpojeno. Vytvoř nový QR kód v OmniDeck.','Disconnected. Create a new code in OmniDeck.'));
 }
 el('end').onclick=()=>{request('bye').catch(()=>{});end()};
-addEventListener('pagehide',()=>{if(alive)fetch(api+'bye',{method:'POST',headers:{'X-QUANT':id},keepalive:true}).catch(()=>{});end()});
+addEventListener('pagehide',()=>{if(alive)fetch(api+'bye',{method:'POST',headers:{'X-OmniDeck':id},keepalive:true}).catch(()=>{});end()});
 async function connect(){
   while(alive){
     const result=await (await request('pair',undefined,{'X-Device':browser})).text();
@@ -166,7 +166,7 @@ async function connect(){
   if(mode==='portal'){
     const path=await (await request('get')).text();
     if(!path.startsWith(api+'p/'))throw Error();
-    if(reusable)try{sessionStorage.setItem('quant-entry',JSON.stringify({path,entry:location.pathname}))}catch{}
+    if(reusable)try{sessionStorage.setItem('omnideck-entry',JSON.stringify({path,entry:location.pathname}))}catch{}
     alive=false;location.replace(path);return
   }
   // Mac mirroring already long-polls while visible. A hidden tab should
@@ -369,7 +369,7 @@ if(mode==='speaker'){
   el('soundHelp').textContent=t('Neslyšíš ani testovací tón? Zkontroluj hlasitost médií, tichý režim a výstup zvuku (Bluetooth nebo AirPlay).','Can’t hear the test tone? Check media volume, silent mode and the selected output (Bluetooth or AirPlay).');
   const messages={
     starting:t('Spouštím přehrávání…','Starting playback…'),
-    waiting:t('Čekám na zvuková data z PC. Zkontroluj sdílení zvuku v QUANT.','Waiting for audio data from your PC. Check audio sharing in QUANT.'),
+    waiting:t('Čekám na zvuková data z PC. Zkontroluj sdílení zvuku v OmniDeck.','Waiting for audio data from your PC. Check audio sharing in OmniDeck.'),
     silent:t('Z PC přichází ticho. Spusť zvuk a zkontroluj hlasitost aplikace.','Your PC is sending silence. Play audio and check the app volume.'),
     playing:t('Přehrávám zvuk z PC.','Playing audio from your PC.'),
     interrupted:t('Přehrávání bylo přerušeno. Klepni na Přehrát.','Playback interrupted. Tap Play to resume.'),
@@ -558,10 +558,10 @@ const avcCamera=macCamera&&typeof VideoEncoder==='function'&&typeof VideoFrame==
 if(avcCamera)el('fullHD').hidden=false;
 const reusable=location.pathname.startsWith('/open/');
 function rememberCamera(){
- if(cam&&reusable)try{localStorage.setItem('quant-camera',JSON.stringify({front,resolution}))}catch{}
+ if(cam&&reusable)try{localStorage.setItem('omnideck-camera',JSON.stringify({front,resolution}))}catch{}
 }
 if(cam&&reusable)try{
- const prefs=JSON.parse(localStorage.getItem('quant-camera')||'{}');
+ const prefs=JSON.parse(localStorage.getItem('omnideck-camera')||'{}');
  if([0,640,960,1280].includes(prefs.resolution)||(avcCamera&&prefs.resolution===1920))resolution=prefs.resolution;
  front=prefs.front===true;
 }catch{}

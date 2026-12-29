@@ -171,6 +171,8 @@ fn preview() {
     };
     for small in [true, false] {
         let mut a = mock();
+        // Never render the build user's Downloads path in the public previews.
+        a.p.folder = r"C:\Media\OmniDeck".into();
         let ctx = a.a.ctx.clone();
         a.p.compact = small;
         let size = if small {
@@ -183,7 +185,7 @@ fn preview() {
             }
         };
         // "820x480" renders that size in the mode it belongs to.
-        let size = match std::env::var("QUANT_PREVIEW_SIZE") {
+        let size = match std::env::var("OMNIDECK_PREVIEW_SIZE") {
             Ok(s) => {
                 let (w, h) = s.split_once('x').unwrap();
                 let s = vec2(w.parse().unwrap(), h.parse().unwrap());
@@ -203,7 +205,7 @@ fn preview() {
         a.p.record.keys[2] = "Semicolon".into();
         a.record.draft = a.p.record.clone();
         let mut tex = HashMap::<TextureId, ColorImage>::new();
-        for (name, tab) in [
+        let previews = [
             ("tools", 0),
             ("search", 0),
             ("query", 0),
@@ -300,12 +302,23 @@ fn preview() {
             ("guide2", 0),
             ("guide3", 0),
             ("recording_status", 0),
-        ] {
-            if let Ok(filter) = std::env::var("QUANT_PREVIEWS")
+        ];
+        // Generate documentation from the actual catalog, including tools that
+        // don't have a special demo scene. Keep the existing scene names intact.
+        let all_tools = std::env::var_os("OMNIDECK_CATALOG_PREVIEWS").is_some();
+        let ids: Vec<_> = a.items.iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect();
+        let mut scenes = previews.to_vec();
+        if all_tools {
+            scenes.clear();
+            scenes.push(("tools", 0));
+            scenes.extend(ids.iter().map(|id| (id.as_str(), 0)));
+        }
+        for (name, tab) in scenes {
+            if let Ok(filter) = std::env::var("OMNIDECK_PREVIEWS")
                 && !filter.split(',').any(|item| item == name) {
                 continue;
             }
-            if name != "tools" && std::env::var_os("QUANT_MENU_ONLY").is_some() {
+            if name != "tools" && std::env::var_os("OMNIDECK_MENU_ONLY").is_some() {
                 continue;
             }
             a.guide = Default::default();
@@ -456,6 +469,12 @@ fn preview() {
                 "sorter" | "rules" | "editrule" | "review" => 70,
                 _ => 61,
             };
+            if all_tools && name != "tools" {
+                a.selected = ids.iter().position(|id| id == name).unwrap();
+                if !matches!(name, "capture" | "clipping") {
+                    a.page = "tool".into();
+                }
+            }
             a.limiter.demo(name == "downloads");
             if name == "limiter" { a.limiter.preview_traffic(); }
             if name.starts_with("net") { a.netcheck.demo(name == "netrun"); }
@@ -1039,7 +1058,7 @@ fn public_report_uses_only_the_selected_draft() {
             OutputCommand::OpenUrl(open) => Some(&open.url),
             _ => None,
         }).expect("GitHub draft");
-        assert!(link.starts_with("https://github.com/noqter/QUANT/issues/new?"));
+        assert!(link.starts_with("https://github.com/Lucciannoo/OmniDeck/issues/new?"));
         assert!(link.contains("GPU_TEST") && link.contains("capture"));
         assert!(!link.contains("PRIVATE_NOTE"));
         assert_eq!(a.p.notes["capture"], "PRIVATE_NOTE");
@@ -1775,7 +1794,7 @@ fn native_tray_resize() {
         ..Default::default()
     };
     eframe::run_native(
-        "QUANT resize check",
+        "OmniDeck resize check",
         opts,
         Box::new(|cc| {
             let mut app = mock();
@@ -1952,7 +1971,7 @@ fn native_live_resize() {
             ..Default::default()
         };
         eframe::run_native(
-            "QUANT live resize check",
+            "OmniDeck live resize check",
             opts,
             Box::new(move |cc| {
                 let mut app = mock();
@@ -2016,7 +2035,7 @@ fn popup_fit_and_dismissal() {
             };
             let ctx = a.a.ctx.clone();
             let mut tex = HashMap::new();
-            let path = std::env::var_os("QUANT_POPUP_RENDER");
+            let path = std::env::var_os("OMNIDECK_POPUP_RENDER");
             let mut frame = |app: &mut App, events: Vec<E>, save: bool| {
                 let out = ctx.run(
                     RawInput {
@@ -2171,7 +2190,7 @@ fn activity_never_moves_the_brand() {
                 .shapes
                 .iter()
                 .find_map(|op| match &op.shape {
-                    Shape::Text(line) if line.galley.text() == "QUANT" => Some(line.pos),
+                    Shape::Text(line) if line.galley.text() == "OmniDeck" => Some(line.pos),
                     _ => None,
                 })
                 .unwrap();
@@ -2287,7 +2306,7 @@ fn motion_settles() {
     a.p.en = true;
     look::apply(&ctx, &a.p.look, 0);
     let size = vec2(476., 300.);
-    let folder = std::env::var("QUANT_TEST_MOTION").ok();
+    let folder = std::env::var("OMNIDECK_TEST_MOTION").ok();
     let mut tex = HashMap::<TextureId, ColorImage>::new();
     let mut time = 0.;
     let mut frame = |a: &mut App, events: Vec<eframe::egui::Event>, name: &str| {
@@ -2410,7 +2429,7 @@ fn native_window_without_caption() {
         ..Default::default()
     };
     eframe::run_native(
-        "QUANT caption check",
+        "OmniDeck caption check",
         opts,
         Box::new(move |cc| {
             let RawWindowHandle::Win32(h) = cc.window_handle().unwrap().as_raw() else {

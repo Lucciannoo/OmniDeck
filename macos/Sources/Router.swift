@@ -6,7 +6,7 @@ struct MacToolDetail: View {
     var returnTo: MacLocation = .tools
     var back: () -> Void
     var toggle: () -> Void
-    @Environment(\.quantGlass) private var glass
+    @Environment(\.omnideckGlass) private var glass
 
     var body: some View {
         VStack(spacing: 0) {

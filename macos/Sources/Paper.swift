@@ -180,7 +180,7 @@ actor PaperEngine {
     /// One short-lived process per form merge or compression keeps Quartz objects out
     /// of the app. A list of input paths travels through stdin, including for large batches.
     private func rewrite(_ request: PaperPDF.Request, in stage: URL) async throws -> URL {
-        let data = try await Q.bytes("quant-mac-pdf", [stage.path], input: JSONEncoder().encode(request))
+        let data = try await Q.bytes("omnideck-mac-pdf", [stage.path], input: JSONEncoder().encode(request))
         try Task.checkCancellation()
         guard let reply = try? JSONDecoder().decode(PaperPDF.Reply.self, from: data) else {
             throw PaperPDF.Problem.write

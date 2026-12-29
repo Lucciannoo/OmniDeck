@@ -2,7 +2,7 @@ import AVFoundation
 import Darwin
 import Foundation
 
-/// The optional file processor implements QUANT's src/voice.rs /test protocol.
+/// The optional file processor implements OmniDeck's src/voice.rs /test protocol.
 /// Constructing this value does not open a socket. Only processing a block does.
 struct MicAI: Sendable {
     static let frames: AVAudioFrameCount = 6_144

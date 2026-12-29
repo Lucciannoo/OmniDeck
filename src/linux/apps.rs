@@ -2,7 +2,7 @@
 //! Packages are removed by their own manager after an administrator prompt.
 use super::{ACCENT, MUTED, RED, TEXT, size_label, tr};
 use eframe::egui::{Button, RichText, ScrollArea, TextEdit, Ui};
-use quant::{
+use omnideck::{
     engine::{self, Result, err},
     system,
 };
@@ -358,7 +358,7 @@ const SHARED: &[&str] = &[
     "gtk-4.0",
     "menus",
     "keyrings",
-    "quant",
+    "omnideck",
     "containers",
 ];
 fn leftovers(app: &App, home: &Path) -> Vec<PathBuf> {

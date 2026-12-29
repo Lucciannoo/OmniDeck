@@ -49,7 +49,7 @@ struct PhonePanel: View {
                 if receive {
                     Text(clipboard
                          ? String(localized: "Approve one message of up to 64 KiB. You can review it before copying it.")
-                         : String(localized: "Approve one file of up to 64 MiB. It will be saved in your QUANT output folder."))
+                         : String(localized: "Approve one file of up to 64 MiB. It will be saved in your OmniDeck output folder."))
                         .foregroundStyle(MacInk.hint)
                     if !clipboard {
                         Text(Q.outputDirectory.path).font(.caption).textSelection(.enabled)

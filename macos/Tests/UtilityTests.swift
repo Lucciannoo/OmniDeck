@@ -1,7 +1,7 @@
 import CoreImage
 import Foundation
 
-// Run with python3 macos/test.py QUANT.app --only UtilityTests. All inputs are local, generated
+// Run with python3 macos/test.py OmniDeck.app --only UtilityTests. All inputs are local, generated
 // fixtures. No windows, clock changes, network or clipboard access are needed.
 @main
 enum UtilityTests {
@@ -259,7 +259,7 @@ enum UtilityTests {
         let temporary = ProcessInfo.processInfo.environment["TMPDIR"].flatMap {
             $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil
         } ?? files.temporaryDirectory
-        let scratch = temporary.appendingPathComponent("quant-qr-\(UUID())", isDirectory: true)
+        let scratch = temporary.appendingPathComponent("omnideck-qr-\(UUID())", isDirectory: true)
         try files.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: scratch) }
         let folder = scratch.appendingPathComponent("QR exports", isDirectory: true)

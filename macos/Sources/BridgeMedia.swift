@@ -268,7 +268,7 @@ enum BridgePCM {
 }
 
 final class BridgePlayer: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "quant.bridge.playback", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "omnideck.bridge.playback", qos: .userInitiated)
     private let playback = BridgePCM.Playback()
     // Bounds work waiting for engine setup or decoding only. Release each
     // slot as soon as its samples have been copied to the render buffer.
@@ -372,7 +372,7 @@ final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     private let meter = Mutex(SpeakerMeter())
     var speakerStatus: SpeakerStatus { meter.withLock { $0.status() } }
 
-    private let queue = DispatchQueue(label: "quant.bridge.capture", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "omnideck.bridge.capture", qos: .userInitiated)
     private let sound: Bool
     private weak var link: BridgeLink?
     private let failure: @MainActor @Sendable (String) -> Void
@@ -397,7 +397,7 @@ final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         let filter: SCContentFilter
         if sound {
             // System audio is application-scoped. Include applications with
-            // no visible window and exclude QUANT's sound via configuration.
+            // no visible window and exclude OmniDeck's sound via configuration.
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             try Task.checkCancellation()
             guard let display = content.displays.first else { throw QError("Display unavailable. Reconnect it and try again.") }
@@ -423,7 +423,7 @@ final class BridgeCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
 
     func configuration(width: Int, height: Int) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        config.streamName = sound ? "QUANT Wi-Fi Speaker" : "QUANT Display Mirror"
+        config.streamName = sound ? "OmniDeck Wi-Fi Speaker" : "OmniDeck Display Mirror"
         config.capturesAudio = sound
         config.captureMicrophone = false
         config.excludesCurrentProcessAudio = true

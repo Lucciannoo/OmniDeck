@@ -8,7 +8,7 @@ use super::{
     icc,
     vibrance::saturation,
 };
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -96,7 +96,7 @@ fn ours(folder: &Path, profile: &str) -> bool {
 }
 
 /// The step of the guard: brings back the profile that was chosen before.
-/// It leaves a profile that somebody chose after QUANT.
+/// It leaves a profile that somebody chose after OmniDeck.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Undo {
     name: String,
@@ -140,7 +140,7 @@ impl Kde {
         Self {
             folder: env::var_os("XDG_RUNTIME_DIR")
                 .map_or_else(env::temp_dir, PathBuf::from)
-                .join("quant")
+                .join("omnideck")
                 .join("icc"),
             held: BTreeMap::new(),
             count: 0,
@@ -261,7 +261,7 @@ mod tests {
         let mut step = Undo {
             name: "eDP-1".into(),
             uuid: "77".into(),
-            folder: "/run/user/1/quant/icc".into(),
+            folder: "/run/user/1/omnideck/icc".into(),
             profile: String::new(),
             source: "EDID".into(),
         };
@@ -271,9 +271,9 @@ mod tests {
         step.uuid = "gone".into();
         assert!(step.find(&all).is_none());
         let mut all = all;
-        all[0].profile = Some("/run/user/1/quant/icc/7-eDP-1-1.icc".into());
+        all[0].profile = Some("/run/user/1/omnideck/icc/7-eDP-1-1.icc".into());
         assert_eq!(step.find(&all).unwrap().name, "eDP-1");
-        assert!(ours(&step.folder, "/run/user/1/quant/icc/7-DP-2-1.icc"));
+        assert!(ours(&step.folder, "/run/user/1/omnideck/icc/7-DP-2-1.icc"));
         assert!(!ours(&step.folder, "/home/me/my.icc") && !ours(&step.folder, ""));
     }
 }

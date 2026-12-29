@@ -1,4 +1,4 @@
-// Build the macOS icon from the original transparent QUANT glyph.
+// Build the macOS icon from the original transparent OmniDeck glyph.
 import AppKit
 import Foundation
 

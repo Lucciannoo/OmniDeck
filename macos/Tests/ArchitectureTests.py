@@ -15,7 +15,7 @@ CHECK = MAC / "verify-architecture.py"
 class ArchitectureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory(prefix="quant-arch-")
+        cls.temp = tempfile.TemporaryDirectory(prefix="omnideck-arch-")
         cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name)
         source = cls.root / "main.c"
@@ -27,7 +27,7 @@ class ArchitectureTests(unittest.TestCase):
                         "-output", cls.root / "universal"], check=True)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="quant-arch-case-")
+        self.temp = tempfile.TemporaryDirectory(prefix="omnideck-arch-case-")
         self.addCleanup(self.temp.cleanup)
         self.case = Path(self.temp.name)
         self.files = self.case / "tools"
@@ -87,11 +87,11 @@ class ArchitectureTests(unittest.TestCase):
         self.assertNotEqual(closure().returncode, 0)
 
     def test_invalid_selection_fails_before_build(self):
-        env = dict(os.environ, QUANT_ARCH="invalid")
+        env = dict(os.environ, OMNIDECK_ARCH="invalid")
         result = subprocess.run([MAC / "build.sh", self.case / "output"], env=env,
                                 text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("QUANT_ARCH", result.stderr)
+        self.assertIn("OMNIDECK_ARCH", result.stderr)
         self.assertFalse((self.case / "output").exists())
 
 

@@ -199,7 +199,7 @@ private enum CameraWebTests {
         let ordered = zip(pictures, pictures.dropFirst()).allSatisfy { $0.id <= $1.id }
         try check(ordered && pictures.allSatisfy { $0.id > 0 }, "Unreadable or reordered WebKit frames.")
         print(String(format: "%d distinct preview frames over %.2f s (%.1f fps)", distinct, elapsed, Double(distinct) / elapsed))
-        if let path = ProcessInfo.processInfo.environment["QUANT_CAMERA_WEB_TRACE"] {
+        if let path = ProcessInfo.processInfo.environment["OMNIDECK_CAMERA_WEB_TRACE"] {
             try JSONEncoder().encode(pictures).write(to: URL(fileURLWithPath: path), options: .atomic)
         }
         let restarts = try await web.evaluateJavaScript("window.restarts") as? Int

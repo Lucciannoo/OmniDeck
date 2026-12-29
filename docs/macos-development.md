@@ -1,6 +1,6 @@
 # Working on the native Mac port
 
-[Run QUANT](macos.md) · [Build job](../.github/workflows/macos.yml) · [Component notices](../THIRD_PARTY.md)
+[Run OmniDeck](macos.md) · [Build job](../.github/workflows/macos.yml) · [Component notices](../THIRD_PARTY.md)
 
 The goal is to keep a tool's decisions with the code that owns them. SwiftUI handles interaction, AppKit handles Mac-specific behavior and the existing Rust engine owns portable conversion and download policies. A contributor changing an encoding preset should be able to work in the engine and its catalog without learning Swift layout.
 
@@ -20,7 +20,7 @@ flowchart TD
     UI --> Native["Swift services · AppKit, AVFoundation, Vision, PDFKit"]
     UI --> Run["QEngine and managed subprocesses"]
     UI --> Pair["Pairing session and media controllers"]
-    Run --> Engine["quant-mac-engine"]
+    Run --> Engine["omnideck-mac-engine"]
     Registry --> Shared
     Engine --> Shared["Shared Rust planner, media engine and QR encoder"]
     Shared --> Media["Installed or staged media tools"]
@@ -44,17 +44,17 @@ flowchart TD
 | File transfer and media pairing | [Network selection](../macos/Sources/SharedLAN.swift), [file server](../macos/Sources/Phone.swift), [session](../macos/Sources/Bridge.swift) | PhoneTests, BridgeFixtures, including code comparison and expired choices |
 | Source consent and size | [System picker](../macos/Sources/SharedSourcePicker.swift), [recording](../macos/Sources/Capture.swift), [mirroring](../macos/Sources/BridgeMedia.swift) | CaptureTests, BridgeFixtures, window closure and cancelled selections |
 | The phone page | [Shared page](../ui/mobile.html), [bridge](../ui/bridge.cjs), [Mac transport](../macos/Sources/BridgeIO.swift) | Both default and Mac senders, BridgeFixtures, synthetic WebKit and the appropriate camera or audio suite |
-| Native Mac copy | [German resources](../macos/Resources/de.lproj), [translation checks](../macos/check-localizations.py) | Build with `QUANT_CHECK_STRINGS=1`. Exercise English and German at the minimum window size. |
+| Native Mac copy | [German resources](../macos/Resources/de.lproj), [translation checks](../macos/check-localizations.py) | Build with `OMNIDECK_CHECK_STRINGS=1`. Exercise English and German at the minimum window size. |
 
 Native services should be usable without constructing a SwiftUI view. Keep input parsing, file identity, conversion, format selection and permission policy in the service. A panel owns ephemeral presentation state, progress, keyboard actions and a cancel path. Do CPU or blocking work off the main actor. Apply the result only to the active request. See the [media panel](../macos/Sources/MediaPanel.swift) and [image panel](../macos/Sources/PicturePanel.swift) for examples.
 
 ### Keep callbacks inside their owner
 
-The app and PDF helper use Swift 5 language mode with complete concurrency checking. Use Swift 6.2 or newer for [actor-isolated cleanup](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0371-isolated-synchronous-deinit.md). The pinned CI build sets `QUANT_WARNINGS_AS_ERRORS=1` for both Swift product code and the Swift test fixtures. Use the same setting locally before changing SDKs.
+The app and PDF helper use Swift 5 language mode with complete concurrency checking. Use Swift 6.2 or newer for [actor-isolated cleanup](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0371-isolated-synchronous-deinit.md). The pinned CI build sets `OMNIDECK_WARNINGS_AS_ERRORS=1` for both Swift product code and the Swift test fixtures. Use the same setting locally before changing SDKs.
 
 - A delegate can run after a window closes. Return a value to the main actor and check the session generation before updating the UI. Recording delegates carry the generation. Local file transfers look up the connection ID on their server queue.
 - Speaker and mirror sample mutation stays on the capture queue. Test inputs use the same queue. Replay and speaker conversion share `SharedPCM.swift`. The conversion callback can claim a borrowed buffer once, within the synchronous Core Media borrow.
-- Keep any SDK exceptions narrow. The AX option is read-only in QUANT, a reviewed button goes back to one worker, and the video thumbnail generator is fully configured before cancellation can reach it. Recheck the individual imports when updating SDKs. Compiler checks cannot prove the behavior of Objective-C callbacks.
+- Keep any SDK exceptions narrow. The AX option is read-only in OmniDeck, a reviewed button goes back to one worker, and the video thumbnail generator is fully configured before cancellation can reach it. Recheck the individual imports when updating SDKs. Compiler checks cannot prove the behavior of Objective-C callbacks.
 
 ## Add a tool or change an existing one
 
@@ -92,7 +92,7 @@ git diff --stat "$base" "$next" -- ui src Cargo.toml Cargo.lock build.rs tests
 git diff "$base" "$next" -- ui/en.json ui/cs.json ui/icons.json ui/mobile.html ui/bridge.cjs
 ```
 
-Record the reviewed revision when you finish. To get newer upstream history online, check `git remote -v` first. If the upstream remote is absent, add it with `git remote add upstream https://github.com/noqter/QUANT.git`. Then run `git fetch upstream main` and repeat the comparison against the fetched revision.
+Record the reviewed revision when you finish. To get newer upstream history online, check `git remote -v` first. If the upstream remote is absent, add it with `git remote add upstream https://github.com/Lucciannoo/OmniDeck.git`. Then run `git fetch upstream main` and repeat the comparison against the fetched revision.
 
 Read changed defaults, disabled entries and renamed IDs first. Then run the contracts. CatalogContractTests mutates defaults and invalid values, CatalogTests requires a complete route for the current catalog, and the CLI fixtures exercise the actual filter planner. Swift and Rust both use the same link cases. The converter generator also runs during a normal Cargo build. A changed image, a different translation or a newly permitted service can still be semantically wrong even if the types agree. Review the user-visible result and update the focused fixture.
 
@@ -100,13 +100,13 @@ A source change across targets needs native jobs on each target. In particular, 
 
 ### Reviewing the 1.25 update
 
-The new YouTube choices came from the catalog. A stale test rejected 480p, and the longer list needed a menu. **Video frame** now sends rectangles to the existing Rust exporter so the Mac UI only has to translate coordinates. The native PDF writer and Favorites store needed separate changes. See [the Mac examples](macos.md#examples-from-125) and [the frame export fixture](../macos/Tests/VideoCoverTests.swift). The Windows tray setting has no equivalent in this build. Closing the final Mac window still quits QUANT and ends live sharing.
+The new YouTube choices came from the catalog. A stale test rejected 480p, and the longer list needed a menu. **Video frame** now sends rectangles to the existing Rust exporter so the Mac UI only has to translate coordinates. The native PDF writer and Favorites store needed separate changes. See [the Mac examples](macos.md#examples-from-125) and [the frame export fixture](../macos/Tests/VideoCoverTests.swift). The Windows tray setting has no equivalent in this build. Closing the final Mac window still quits OmniDeck and ends live sharing.
 
 For permission work, keep the guide’s checks in step with the service that uses each right. A previously requested permission helps select a row after restart. Never treat it as approval. Use simulated checks in CI. On a test Mac, follow [First launch](macos.md#first-launch), verify decline, return from Settings, revocation and any required relaunch using the same signed bundle. Confirm that skipping leaves file tools usable and that granting alone never starts a session.
 
 ## Build profiles
 
-The [basic build](macos.md#build) targets the build Mac's architecture and macOS 15. It creates a signed local app, a Rust helper and a short-lived native PDF writer. Optional stages are copied into the app. A clean shell with no `QUANT_HELPERS`, `QUANT_ONNX` or `QUANT_FFMPEG` selects the core. System tools in standard installation locations may still be discovered at runtime.
+The [basic build](macos.md#build) targets the build Mac's architecture and macOS 15. It creates a signed local app, a Rust helper and a short-lived native PDF writer. Optional stages are copied into the app. A clean shell with no `OMNIDECK_HELPERS`, `OMNIDECK_ONNX` or `OMNIDECK_FFMPEG` selects the core. System tools in standard installation locations may still be discovered at runtime.
 
 | Build profile | Minimum configuration | What remains to verify |
 | --- | --- | --- |
@@ -122,19 +122,19 @@ On Apple silicon, the following commands prepare the Rust target and a universal
 (
   set -e
   rustup target add x86_64-apple-darwin
-  export QUANT_ARCH=universal
-  unset QUANT_ONNX QUANT_FFMPEG
-  export QUANT_HELPERS="$PWD/dist/stage/universal-helpers"
-  macos/fetch-tools.sh "$QUANT_HELPERS"
-  QUANT_CHECK_STRINGS=1 macos/build.sh dist/universal
-  app=dist/universal/QUANT.app
-  xcrun lipo -archs "$app/Contents/MacOS/QUANT"
+  export OMNIDECK_ARCH=universal
+  unset OMNIDECK_ONNX OMNIDECK_FFMPEG
+  export OMNIDECK_HELPERS="$PWD/dist/stage/universal-helpers"
+  macos/fetch-tools.sh "$OMNIDECK_HELPERS"
+  OMNIDECK_CHECK_STRINGS=1 macos/build.sh dist/universal
+  app=dist/universal/OmniDeck.app
+  xcrun lipo -archs "$app/Contents/MacOS/OmniDeck"
   codesign --verify --strict --deep --all-architectures "$app"
-  "$app/Contents/MacOS/QUANT" --check-package
+  "$app/Contents/MacOS/OmniDeck" --check-package
 )
 ```
 
-For Intel-only compilation, set `QUANT_ARCH=x86_64` before both staging and building. A cross-build can skip the app launch check. Run it on a matching machine. The package check inspects the installed files and bundled helpers. It cannot certify hardware support. On Apple silicon with Rosetta already installed, compare `arch -arm64` and `arch -x86_64` runs of the app executable with `--list-tools`. The OCR path uses fast recognition under translation, where accurate recognition can fail. The fast mode can recognize fewer languages. Test accuracy, language availability and actual performance again on Intel hardware.
+For Intel-only compilation, set `OMNIDECK_ARCH=x86_64` before both staging and building. A cross-build can skip the app launch check. Run it on a matching machine. The package check inspects the installed files and bundled helpers. It cannot certify hardware support. On Apple silicon with Rosetta already installed, compare `arch -arm64` and `arch -x86_64` runs of the app executable with `--list-tools`. The OCR path uses fast recognition under translation, where accurate recognition can fail. The fast mode can recognize fewer languages. Test accuracy, language availability and actual performance again on Intel hardware.
 
 The deployment target stays at 15. Newer UI materials and input APIs are availability-checked. Earlier SDKs lack required capture, translation or Swift features. A build for macOS 14 would need additional fallback work. An optional local Homebrew FFmpeg stage can itself require a newer system. Check the stage minimum version before relying on it.
 
@@ -149,7 +149,7 @@ For a first contribution, run five Swift checks before building the app. They us
 
 Use the packaged tests below to check the app, localized resources and helpers together.
 
-**Reusing build output.** The Mac scripts keep Cargo output under `quant-mac` inside the target directory (normally `target/quant-mac`). They check the contents of the Rust sources, build script, manifests, generated-table inputs and embedded test fixtures. Comparing archives with preserved timestamps can otherwise reuse an old helper or test executable. Swift-only edits can reuse the engine. Add any new embedded Rust inputs to [the stamp](../macos/source-stamp.py). Use separate target directories for simultaneous builds of different revisions.
+**Reusing build output.** The Mac scripts keep Cargo output under `omnideck-mac` inside the target directory (normally `target/omnideck-mac`). They check the contents of the Rust sources, build script, manifests, generated-table inputs and embedded test fixtures. Comparing archives with preserved timestamps can otherwise reuse an old helper or test executable. Swift-only edits can reuse the engine. Add any new embedded Rust inputs to [the stamp](../macos/source-stamp.py). Use separate target directories for simultaneous builds of different revisions.
 
 **If the compiler stops immediately.** On the tested Mac, Swift exited with signal 5 when a custom `TMPDIR` contained a non-ASCII character. A checkout with spaces, accents and Japanese characters passed with the normal macOS temporary directory. If this matches your setup, try `env TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" /usr/bin/python3 macos/test.py --standalone --strict`. This changes the temporary folder for that command only.
 
@@ -161,8 +161,8 @@ Run the following from the source root. These commands exercise the Rust contrac
   macos/test-rust.sh
   /usr/bin/python3 macos/Tests/ArchitectureTests.py
   /usr/bin/python3 macos/Tests/BuildTests.py
-  QUANT_CHECK_STRINGS=1 macos/build.sh
-  /usr/bin/python3 macos/test.py dist/macos/QUANT.app --only CatalogContractTests CatalogTests --strict
+  OMNIDECK_CHECK_STRINGS=1 macos/build.sh
+  /usr/bin/python3 macos/test.py dist/macos/OmniDeck.app --only CatalogContractTests CatalogTests --strict
 )
 ```
 
@@ -203,11 +203,11 @@ Use the expanded app in a logged-in graphical session. For an Apple silicon sour
 
 ```sh
 (
-  export QUANT_ARCH=arm64
-  export QUANT_HELPERS="$PWD/dist/stage/helpers"
-  export QUANT_ONNX="$PWD/dist/stage/onnx"
-  export QUANT_FFMPEG="$PWD/dist/stage/ffmpeg"
-  QUANT_CHECK_STRINGS=1 macos/build.sh dist/macos-expanded
+  export OMNIDECK_ARCH=arm64
+  export OMNIDECK_HELPERS="$PWD/dist/stage/helpers"
+  export OMNIDECK_ONNX="$PWD/dist/stage/onnx"
+  export OMNIDECK_FFMPEG="$PWD/dist/stage/ffmpeg"
+  OMNIDECK_CHECK_STRINGS=1 macos/build.sh dist/macos-expanded
 )
 ```
 
@@ -216,7 +216,7 @@ If you already have the matching expanded app, set `app` below to its path and s
 On other hosts, add `--allow-optional ScreenTests` to the extended and Thread Sanitizer commands for a missing offline translation check. For the extended run only, add `--allow-optional SystemToolsTests` if the isolated network fixture is unavailable. These flags permit optional skips in those suites. Failures and missing suites still fail the run. Review each reported skip before treating the result as evidence.
 
 ```sh
-app=dist/macos-expanded/QUANT.app
+app=dist/macos-expanded/OmniDeck.app
 /usr/bin/python3 macos/test.py "$app" --extended --strict --jobs 3 --json dist/macos-expanded/extended-results.json
 /usr/bin/python3 macos/test.py "$app" --only CatalogTests --layouts --strict
 /usr/bin/python3 macos/test.py "$app" --only WindowCaptureTests --strict
@@ -225,7 +225,7 @@ app=dist/macos-expanded/QUANT.app
 For changes to callback ownership, run a focused Thread Sanitizer pass with the expanded app. It instruments the Swift fixtures and their Objective-C guard. The Rust, browser and helper processes remain separate. Use the ordinary build for timings.
 
 ```sh
-app=dist/macos-expanded/QUANT.app
+app=dist/macos-expanded/OmniDeck.app
 /usr/bin/python3 macos/test.py "$app" --strict --thread-sanitizer --jobs 2 \
   --only CaptureTests PhoneTests PhoneAudioTimingTests MicrophoneTests BridgeFixtures \
          FileToolsTests PaperTests ScreenTests PrivacyTests
@@ -241,20 +241,20 @@ The [GitHub Actions workflow](../.github/workflows/macos.yml) requests read acce
 
 ## Reproducing a local package
 
-Use a clean checkout and record `git rev-parse HEAD`, `xcodebuild -version`, `xcrun swiftc --version`, `rustc -Vv`, the target architecture, Python version, staging checksums and signing profile. Keep the Cargo lockfile and identical stage contents. Leave custom Rust and Swift flags and personal signing identities unset. Use a disposable destination. Local rebuilds can atomically exchange an existing QUANT app at the same path.
+Use a clean checkout and record `git rev-parse HEAD`, `xcodebuild -version`, `xcrun swiftc --version`, `rustc -Vv`, the target architecture, Python version, staging checksums and signing profile. Keep the Cargo lockfile and identical stage contents. Leave custom Rust and Swift flags and personal signing identities unset. Use a disposable destination. Local rebuilds can atomically exchange an existing OmniDeck app at the same path.
 
 ```sh
 (
   set -e
   out=dist/verify
-  QUANT_CHECK_STRINGS=1 macos/build.sh "$out"
-  python3 macos/package.py "$out/QUANT.app" "$out/QUANT.zip"
-  shasum -a 256 "$out/QUANT.zip"
+  OMNIDECK_CHECK_STRINGS=1 macos/build.sh "$out"
+  python3 macos/package.py "$out/OmniDeck.app" "$out/OmniDeck.zip"
+  shasum -a 256 "$out/OmniDeck.zip"
 )
 ```
 
 The packager normalizes ZIP order, timestamps and permissions, extracts the archive into a temporary directory, validates the extracted signature and publishes without overwriting an existing file. Build a second time in a separate clean checkout and compare the two archives with `cmp`. Byte equivalence is a claim for a tested toolchain and dependency set. Different compilers, signing services, architectures or compressor versions can change the bytes. The shorter source stamp checks first-party inputs. It does not attest optional binaries or replace code signing.
 
-Optimized Swift links omit non-global symbols to reduce the size of the app and PDF helper. For local stack traces, build with `QUANT_KEEP_SYMBOLS=1` and keep those exact binaries with the report. A `SWIFT_OPT=-Onone` build also keeps the symbols. These options change the binaries and their checksums. Neither produces a distribution signature.
+Optimized Swift links omit non-global symbols to reduce the size of the app and PDF helper. For local stack traces, build with `OMNIDECK_KEEP_SYMBOLS=1` and keep those exact binaries with the report. A `SWIFT_OPT=-Onone` build also keeps the symbols. These options change the binaries and their checksums. Neither produces a distribution signature.
 
-For offline staging set `QUANT_ARCHIVES` to an absolute directory containing every archive and notice named by the two fetch scripts. Pass `--bottles DIRECTORY` with the pinned `NAME.tar.gz` bottles to `stage-ffmpeg15.py`. Set `CARGO_NET_OFFLINE=true` only once the locked crates, Rust targets and toolchain are available locally. Missing inputs should fail the build. Use `fetch-tools.sh --verify DIRECTORY` and `fetch-onnx.sh --verify DIRECTORY` for existing stages. The pinned FFmpeg script checks bottle digests and relocation during staging. The app build verifies slices and linked media libraries. License inventory and binary release gates are in [THIRD_PARTY.md](../THIRD_PARTY.md).
+For offline staging set `OMNIDECK_ARCHIVES` to an absolute directory containing every archive and notice named by the two fetch scripts. Pass `--bottles DIRECTORY` with the pinned `NAME.tar.gz` bottles to `stage-ffmpeg15.py`. Set `CARGO_NET_OFFLINE=true` only once the locked crates, Rust targets and toolchain are available locally. Missing inputs should fail the build. Use `fetch-tools.sh --verify DIRECTORY` and `fetch-onnx.sh --verify DIRECTORY` for existing stages. The pinned FFmpeg script checks bottle digests and relocation during staging. The app build verifies slices and linked media libraries. License inventory and binary release gates are in [THIRD_PARTY.md](../THIRD_PARTY.md).

@@ -22,15 +22,31 @@ jobs:
           checks=(shared_link_contract shared_text_contract shared_sorter_rule_contract converter_choices_match_the_engine paired_loopback_only)
           log=$(mktemp)
           trap 'rm -f "$log" tools/node.exe' EXIT
-          cargo test --locked --lib --bin QUANT -- "${checks[@]}" --format pretty --color never | tee "$log"
+          cargo test --locked --lib --bin OmniDeck -- "${checks[@]}" --format pretty --color never | tee "$log"
           for name in "${checks[@]}"; do
             grep -Eq "^test .*::${name} [.]{3} ok[[:space:]]*$" "$log" || { echo "No passing contract for $name" >&2; exit 1; }
           done
       - name: Test capture recovery
-        run: cargo test --locked --bin QUANT desktop_access_returns_after_unlock
+        run: cargo test --locked --bin OmniDeck desktop_access_returns_after_unlock
       - name: Test map layout
-        run: cargo test --locked --bin QUANT storage::layout_ratios
+        run: cargo test --locked --bin OmniDeck storage::layout_ratios
       - name: Test update prompts
-        run: cargo test --locked --bin QUANT "updates::"
+        run: cargo test --locked --bin OmniDeck "updates::"
       - name: Test display profiles and map changes
-        run: cargo test --locked --bin QUANT -- profile_updates_and_visibility recycle_updates_map_without_touching_disk
+        run: cargo test --locked --bin OmniDeck -- profile_updates_and_visibility recycle_updates_map_without_touching_disk
+      - name: Restore and verify Windows runtime
+        if: github.event_name == 'workflow_dispatch'
+        run: .\restore-tools.ps1 -Download
+      - name: Build and verify the portable package
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          .\sestavit.ps1
+          $check = Start-Process .\OmniDeck.exe -ArgumentList '--check-package' -Wait -PassThru -WindowStyle Hidden
+          if ($check.ExitCode -ne 0) { throw 'OmniDeck package check failed' }
+          .\portable.ps1
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: OmniDeck-Windows-x64
+          path: dist/OmniDeck-*-Windows-x64.zip
+          if-no-files-found: error

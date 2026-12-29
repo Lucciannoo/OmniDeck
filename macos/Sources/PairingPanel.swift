@@ -149,7 +149,7 @@ struct BridgePanel: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 9) {
                 Label("Screen & System Audio Recording required", systemImage: "lock.fill").font(.headline)
-                Text("In System Settings → Privacy & Security → Screen & System Audio Recording, enable QUANT in the top list. Then choose Check again. The audio-only option won’t start this session. Your phone receives only sound.")
+                Text("In System Settings → Privacy & Security → Screen & System Audio Recording, enable OmniDeck in the top list. Then choose Check again. The audio-only option won’t start this session. Your phone receives only sound.")
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     if session.phase != .confirming {
@@ -201,7 +201,7 @@ struct BridgePanel: View {
                         Picker("Audio output", selection: $route) {
                             ForEach(routes) { output in Text(output.id == 0 ? String(localized: "System output") : output.name).tag(output.id) }
                         }
-                        Text("For use in calls, choose an installed loopback device here and select its input in your calling app. QUANT doesn’t install a driver.")
+                        Text("For use in calls, choose an installed loopback device here and select its input in your calling app. OmniDeck doesn’t install a driver.")
                             .foregroundStyle(MacInk.hint).font(.callout)
                     } else if mode == .touchpad {
                         Toggle("Allow typing and editing keys for this session", isOn: $typing)

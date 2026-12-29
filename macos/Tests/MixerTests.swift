@@ -1,4 +1,4 @@
-// Run with python3 macos/test.py QUANT.app --only MixerTests.
+// Run with python3 macos/test.py OmniDeck.app --only MixerTests.
 // These are offline tests using in-memory buffers. No Core Audio session is opened.
 import CoreAudio
 import Foundation

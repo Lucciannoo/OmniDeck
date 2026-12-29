@@ -353,7 +353,7 @@ private struct CameraVideoTests {
             let low = try await connection.run(small, height: 540)
             let high = try await connection.run(large, height: 720)
             let full = try await connection.run(AVC.generate(height: 1080), height: 1080)
-            if let path = ProcessInfo.processInfo.environment["QUANT_CAMERA_VIDEO_TRACE"] {
+            if let path = ProcessInfo.processInfo.environment["OMNIDECK_CAMERA_VIDEO_TRACE"] {
                 try JSONEncoder().encode([low, high, full]).write(to: URL(fileURLWithPath: path), options: .atomic)
             }
             try await connection.stopWhileBusy(small)

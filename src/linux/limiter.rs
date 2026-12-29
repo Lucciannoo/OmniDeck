@@ -5,13 +5,13 @@
 //! settles at that speed. Matching ports covers transfers that are already
 //! running, which a cgroup would miss: sockets keep the cgroup they were
 //! created in. The helper removes its rules when its input closes, which also
-//! happens if QUANT crashes, and a guard process does so if the helper itself
+//! happens if OmniDeck crashes, and a guard process does so if the helper itself
 //! is killed.
 use super::{ACCENT, MUTED, RED, TEXT, tr};
 use eframe::egui::{
     Button, Color32, DragValue, Grid, RichText, ScrollArea, SelectableLabel, TextEdit, Ui, vec2,
 };
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
@@ -197,7 +197,7 @@ fn serve(args: &[String]) -> Result<()> {
     let uid = ["PKEXEC_UID", "SUDO_UID"]
         .iter()
         .find_map(|k| std::env::var(k).ok()?.parse::<u32>().ok())
-        .ok_or("Start this through QUANT")?;
+        .ok_or("Start this through OmniDeck")?;
     // Closing stdin is the way to stop.
     // SAFETY: ignoring signals has no preconditions.
     unsafe {
@@ -488,8 +488,8 @@ impl Panel {
             ui.colored_label(
                 MUTED,
                 t(
-                    "Limit se vypne při ukončení QUANT.",
-                    "The limit stops when QUANT exits.",
+                    "Limit se vypne při ukončení OmniDeck.",
+                    "The limit stops when OmniDeck exits.",
                 ),
             );
             return;
@@ -654,7 +654,7 @@ mod tests {
     struct Net([String; 2]);
     impl Net {
         fn new() -> Self {
-            let names = ["a", "b"].map(|n| format!("quant-{n}-{}", std::process::id()));
+            let names = ["a", "b"].map(|n| format!("omnideck-{n}-{}", std::process::id()));
             for n in &names {
                 run(&format!("ip netns add {n}"));
             }
@@ -681,20 +681,20 @@ mod tests {
         /// The real helper, for a program of the user `nobody`.
         fn helper(&self, uid: u32, rates: Rates, exe: &str) -> Child {
             let test = std::env::current_exe().unwrap();
-            let quant = test.ancestors().nth(2).unwrap().join("quant-linux");
-            let quant = quant.display();
+            let omnideck = test.ancestors().nth(2).unwrap().join("omnideck-linux");
+            let omnideck = omnideck.display();
             let [down, up] = rates;
             self.spawn(
                 0,
                 &format!(
-                    "env -u PKEXEC_UID SUDO_UID={uid} {quant} {ARGUMENT} {down} {up} {exe} iperf3"
+                    "env -u PKEXEC_UID SUDO_UID={uid} {omnideck} {ARGUMENT} {down} {up} {exe} iperf3"
                 ),
             )
         }
         /// Number of tables the helper has in place.
         fn tables(&self, helper: &Child) -> usize {
             let list = run(&format!("ip netns exec {} nft list tables", self.0[0]));
-            let name = format!("quant_limiter_{}", helper.id());
+            let name = format!("omnideck_limiter_{}", helper.id());
             list.lines().filter(|l| l.ends_with(&name)).count()
         }
         fn wait_tables(&self, helper: &Child, count: usize) {
@@ -739,8 +739,8 @@ mod tests {
     }
 
     // As root, with nftables, iproute2, setpriv and iperf3 installed:
-    //   cargo build --bin quant-linux
-    //   cargo test --bin quant-linux real_traffic -- --ignored --nocapture
+    //   cargo build --bin omnideck-linux
+    //   cargo test --bin omnideck-linux real_traffic -- --ignored --nocapture
     // Everything happens inside two temporary network namespaces.
     #[test]
     #[ignore = "Needs root and network namespaces"]

@@ -179,7 +179,7 @@ struct QScreenRegion {
 // an expanded preview or a slow first recognition cannot block the display.
 final class QScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let delivery = AsyncThrowingStream<CGImage, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    let queue = DispatchQueue(label: "quant.ocr.frames", qos: .userInitiated)
+    let queue = DispatchQueue(label: "omnideck.ocr.frames", qos: .userInitiated)
     private let lock = NSLock()
     private var latest: ObjectIdentifier?
 
@@ -259,7 +259,7 @@ struct QScreenLiveReader {
         config.width = width
         config.height = height
         config.showsCursor = false
-        config.streamName = "QUANT Live Reader"
+        config.streamName = "OmniDeck Live Reader"
         config.minimumFrameInterval = CMTime(value: 1, timescale: QScreenLiveReader.rate)
         config.queueDepth = 3
         config.pixelFormat = kCVPixelFormatType_32BGRA

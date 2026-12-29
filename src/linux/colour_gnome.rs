@@ -1,7 +1,7 @@
 //! Gamma ramps on GNOME Wayland sessions, through mutter's own D-Bus
 //! interface. The ramp stays when the caller disconnects.
 use super::ramps::{Crtcs, Ramp};
-use quant::engine::{Result, err};
+use omnideck::engine::{Result, err};
 use std::collections::HashMap;
 use zbus::{
     blocking::{Connection, Proxy, connection},

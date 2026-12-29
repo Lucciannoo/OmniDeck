@@ -19,9 +19,10 @@ pub struct Panel {
     needs_keys: bool,
     pub needs_source: bool,
 }
-const REPORTS: &str = "https://github.com/noqter/QUANT/issues";
+const REPORTS: &str = "https://github.com/Lucciannoo/OmniDeck/issues";
 /// Everyone who wrote code in the project. Bots are left out.
-const CREDITS: [&str; 7] = [
+const CREDITS: [&str; 8] = [
+    "Lucciannoo",
     "noqter",
     "paid4j",
     "piolunson",
@@ -38,10 +39,10 @@ fn issue_url(id: &str, title: &str, description: &str) -> Option<String> {
         return None;
     }
     let mut url = url::Url::parse(&format!("{REPORTS}/new")).ok()?;
-    let body = format!("QUANT {} · Windows x64 · `{id}`\n\n{description}", env!("CARGO_PKG_VERSION"));
+    let body = format!("OmniDeck {} · Windows x64 · `{id}`\n\n{description}", env!("CARGO_PKG_VERSION"));
     let summary: String = description.lines().next()?.chars().take(65).collect();
     url.query_pairs_mut()
-        .append_pair("title", &format!("[QUANT] {title} — {summary}"))
+        .append_pair("title", &format!("[OmniDeck] {title} — {summary}"))
         .append_pair("body", &body);
     (url.as_str().len() <= 1900).then(|| url.into())
 }
@@ -52,10 +53,10 @@ fn report_link_is_scoped_and_encoded() {
     let link = issue_url("capture", "Nahrávání", text).unwrap();
     let url = url::Url::parse(&link).unwrap();
     assert_eq!(url.host_str(), Some("github.com"));
-    assert_eq!(url.path(), "/noqter/QUANT/issues/new");
+    assert_eq!(url.path(), "/Lucciannoo/OmniDeck/issues/new");
     let query: HashMap<_, _> = url.query_pairs().collect();
     assert_eq!(query.len(), 2);
-    assert!(query["title"].starts_with("[QUANT] Nahrávání"));
+    assert!(query["title"].starts_with("[OmniDeck] Nahrávání"));
     assert!(query["body"].ends_with(text));
     assert!(query["body"].contains(env!("CARGO_PKG_VERSION")));
     assert!(issue_url("x", "Test", "  ").is_none());
@@ -127,8 +128,8 @@ pub(super) fn message(en: bool, code: &str) -> String {
         ),
         "self" => tr(
             en,
-            "Bod míří na QUANT. Přesuň okno stranou.",
-            "Point over QUANT. Move the window aside.",
+            "Bod míří na OmniDeck. Přesuň okno stranou.",
+            "Point over OmniDeck. Move the window aside.",
         ),
         "active" => tr(
             en,
@@ -137,13 +138,13 @@ pub(super) fn message(en: bool, code: &str) -> String {
         ),
         "window" => tr(
             en,
-            "Krytí nejde otevřít. Zkontroluj okno QUANT.",
-            "Can't open the cover. Check the QUANT window.",
+            "Krytí nejde otevřít. Zkontroluj okno OmniDeck.",
+            "Can't open the cover. Check the OmniDeck window.",
         ),
         "capture" => tr(
             en,
-            "Windows odmítl krytí skrýt před záznamem. Zkus to znovu po restartu QUANT.",
-            "Windows refused to hide the cover from capture. Restart QUANT and try again.",
+            "Windows odmítl krytí skrýt před záznamem. Zkus to znovu po restartu OmniDeck.",
+            "Windows refused to hide the cover from capture. Restart OmniDeck and try again.",
         ),
         "invalid" => tr(
             en,
@@ -207,8 +208,8 @@ pub(super) fn message(en: bool, code: &str) -> String {
         ),
         "excludeFailed" => tr(
             en,
-            "Windows nedokázal skrýt QUANT v záznamu. Vyber konkrétní okno nebo vypni vynechání QUANT.",
-            "Windows could not exclude QUANT. Select a window or disable QUANT exclusion.",
+            "Windows nedokázal skrýt OmniDeck v záznamu. Vyber konkrétní okno nebo vypni vynechání OmniDeck.",
+            "Windows could not exclude OmniDeck. Select a window or disable OmniDeck exclusion.",
         ),
         "desktopDenied" => tr(
             en,
@@ -249,7 +250,7 @@ pub(super) fn message(en: bool, code: &str) -> String {
         ),
         "saving" => tr(en, "Ukládám předchozí klip.", "Saving the previous clip."),
         "stopping" => tr(en, "Dokončuji záznam.", "Finishing capture."),
-        _ if en => return quant::engine::english(code),
+        _ if en => return omnideck::engine::english(code),
         _ => return code.to_owned(),
     }
     .into()
@@ -1117,18 +1118,18 @@ impl App {
                     if c.window == 0 && !c.focused {
                         switch(
                             ui,
-                            &mut c.exclude_quant,
+                            &mut c.exclude_omnideck,
                             t(
-                                "Vynechat QUANT z nahrávky",
-                                "Exclude QUANT from the recording",
+                                "Vynechat OmniDeck z nahrávky",
+                                "Exclude OmniDeck from the recording",
                             ),
                         );
-                        if c.exclude_quant {
+                        if c.exclude_omnideck {
                             hint(
                                 ui,
                                 t(
-                                    "Hlavní okno může zůstat otevřené. Windows ho skryje jen v souboru, který právě nahráváš. Snímky obrazovky a sdílení v jiných aplikacích okno uvidí. Klip z bufferu může QUANT obsahovat.",
-                                    "You can keep the main window open. Windows hides it only in the file you are recording now. Screenshot tools and screen sharing in other apps still show the window. A clip from the buffer can include QUANT.",
+                                    "Hlavní okno může zůstat otevřené. Windows ho skryje jen v souboru, který právě nahráváš. Snímky obrazovky a sdílení v jiných aplikacích okno uvidí. Klip z bufferu může OmniDeck obsahovat.",
+                                    "You can keep the main window open. Windows hides it only in the file you are recording now. Screenshot tools and screen sharing in other apps still show the window. A clip from the buffer can include OmniDeck.",
                                 ),
                             );
                         }
@@ -1172,7 +1173,7 @@ impl App {
                         hint(
                             ui,
                             t(
-                                "Když jsou pevné FPS vypnuté, QUANT šetří GPU vynecháním stejných snímků. Délka videa i zvuk zůstanou stejné.",
+                                "Když jsou pevné FPS vypnuté, OmniDeck šetří GPU vynecháním stejných snímků. Délka videa i zvuk zůstanou stejné.",
                                 "Leave off to skip unchanged frames and reduce GPU load. Video duration and audio stay the same.",
                             ),
                         );
@@ -1309,7 +1310,7 @@ impl App {
                     t("Záznam", "Recording"),
                     t("Klipování", "Clipping"),
                     t("Uložit klip", "Save clip"),
-                    t("Otevřít QUANT", "Open QUANT"),
+                    t("Otevřít OmniDeck", "Open OmniDeck"),
                     t("Snímek obrazovky", "Screenshot"),
                 ]
                 .iter()
@@ -1414,7 +1415,7 @@ impl App {
                     ui,
                     &mut menu,
                     t("Otevřít klávesou", "Open with a key"),
-                    t("Zobrazí QUANT odkudkoli.", "Open QUANT from anywhere."),
+                    t("Zobrazí OmniDeck odkudkoli.", "Open OmniDeck from anywhere."),
                     true,
                 ) {
                     c.keys[3] = if menu {
@@ -1589,7 +1590,7 @@ impl App {
             tr(en, "Spustit po startu Windows", "Start with Windows"),
             tr(
                 en,
-                "Spustí QUANT na pozadí a připraví zkratky.",
+                "Spustí OmniDeck na pozadí a připraví zkratky.",
                 "Run in the tray and enable shortcuts.",
             ),
             true,
@@ -1599,7 +1600,7 @@ impl App {
                 r#""{}" --autostart"#,
                 std::env::current_exe().unwrap().display()
             );
-            if let Err(e) = system::set_autostart("QUANT", self.auto.then_some(command.as_str())) {
+            if let Err(e) = system::set_autostart("OmniDeck", self.auto.then_some(command.as_str())) {
                 self.notice = e;
                 self.auto = !self.auto;
             }
@@ -1658,7 +1659,7 @@ impl App {
             t("Klipy po spuštění", "Auto-start clips"),
             t(
                 "Po spuštění stačí stisknout zkratku pro uložení.",
-                "Start buffering clips when QUANT opens.",
+                "Start buffering clips when OmniDeck opens.",
             ),
             true,
         );
@@ -1716,29 +1717,28 @@ impl App {
             ),
             true,
         );
-        setting(
-            ui,
-            &mut self.p.check_updates,
-            t("Kontrolovat aktualizace", "Check for updates"),
-            t(
-                "Při otevření a poté jednou denně.",
-                "On open and once a day.",
-            ),
-            true,
-        );
+        if updates::configured() {
+            setting(
+                ui,
+                &mut self.p.check_updates,
+                t("Kontrolovat aktualizace", "Check for updates"),
+                t("Při otevření a poté jednou denně.", "On open and once a day."),
+                true,
+            );
+        }
         setting(
             ui,
             &mut self.p.quit_on_close,
             t("Ukončit při zavření", "Quit on close"),
             t(
-                "Křížek i Alt+F4 ukončí QUANT včetně nahrávání a klipů.",
-                "Closing the window or pressing Alt+F4 quits QUANT and stops recording and clips.",
+                "Křížek i Alt+F4 ukončí OmniDeck včetně nahrávání a klipů.",
+                "Closing the window or pressing Alt+F4 quits OmniDeck and stops recording and clips.",
             ),
             true,
         );
         let (_, r) = row(
             ui,
-            concat!("QUANT ", env!("CARGO_PKG_VERSION")),
+            concat!("OmniDeck ", env!("CARGO_PKG_VERSION")),
             "",
             144.,
             true,
@@ -1755,8 +1755,8 @@ impl App {
         ui.label(RichText::new(t("Zásluhy", "Credits")).size(12.).strong());
         ui.label(
             RichText::new(t(
-                "Lidé, kteří tvoří QUANT. Klikni na jméno a otevře se jeho GitHub.",
-                "People who build QUANT. Click a name to open their GitHub.",
+                "Lidé, kteří tvoří OmniDeck. Klikni na jméno a otevře se jeho GitHub.",
+                "People who build OmniDeck. Click a name to open their GitHub.",
             ))
             .size(11.)
             .color(MUTED),
@@ -1772,7 +1772,7 @@ impl App {
         ui.add_space(10.);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(concat!("QUANT ", env!("CARGO_PKG_VERSION")))
+                RichText::new(concat!("OmniDeck ", env!("CARGO_PKG_VERSION")))
                     .size(12.)
                     .color(MUTED),
             );
@@ -1829,8 +1829,8 @@ impl App {
         }
 
         hint(ui, t(
-            "Veřejné hlášení. Nepiš osobní údaje. Na GitHubu se přihlas a potvrď odeslání.",
-            "Public report. Leave out personal data. Sign in to GitHub and confirm submission there.",
+            "Hlášení na GitHubu. Nepiš osobní údaje. Na GitHubu se přihlas a potvrď odeslání.",
+            "GitHub report. Leave out personal data. Sign in to GitHub and confirm submission there.",
         ));
         let draft = self.record.reports.entry(id.into()).or_default();
         ui.add(
@@ -2277,8 +2277,8 @@ impl App {
         ui.add_space(if small { 6. } else { 12. });
         for line in [
             t(
-                "Krytí je průhledné okno QUANT přes všechny monitory. Myš i klávesnice jdou do programů pod ním. Záznam dostane černou plochu.",
-                "The cover is a see-through QUANT window over all monitors. The mouse and the keyboard go to the apps below it. Captures get a black area.",
+                "Krytí je průhledné okno OmniDeck přes všechny monitory. Myš i klávesnice jdou do programů pod ním. Záznam dostane černou plochu.",
+                "The cover is a see-through OmniDeck window over all monitors. The mouse and the keyboard go to the apps below it. Captures get a black area.",
             ),
             t(
                 "Windows krytí skryje jen v programech, které snímají přes systém. Kamera, telefon namířený na obrazovku a zachytávání na úrovni ovladače ho zachytí.",

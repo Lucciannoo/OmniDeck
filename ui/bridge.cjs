@@ -57,7 +57,7 @@ function publishOBS(image){
   frame=image;
   for(const res of watchers){
     if(res.writableNeedDrain||res.writableEnded||res.destroyed)continue;
-    res.write('--quantframe\r\nContent-Type: image/jpeg\r\nContent-Length: '+image.length+'\r\n\r\n');
+    res.write('--omnideckframe\r\nContent-Type: image/jpeg\r\nContent-Length: '+image.length+'\r\n\r\n');
     res.write(image);res.write('\r\n');
   }
 }
@@ -194,10 +194,10 @@ function portal(req,res){
   if(!approved||!config.portal||!/^http:\/\/127\.0\.0\.1:[0-9]+\/[a-f0-9]{32}\/$/.test(config.portal))return reply(res,403);
   const headers={};
   if(post){
-    if(req.headers.origin!==origin||req.headers['x-quant']!=='1'||!(/^(note|upload\/[^/?#]+)$/.test(suffix)))return reply(res,403);
+    if(req.headers.origin!==origin||req.headers['x-omnideck']!=='1'||!(/^(note|upload\/[^/?#]+)$/.test(suffix)))return reply(res,403);
     const len=Number(req.headers['content-length']);
     if(!Number.isSafeInteger(len)||len<0||len>2147483648)return reply(res,413);
-    headers['content-length']=len;headers['x-quant']='1';
+    headers['content-length']=len;headers['x-omnideck']='1';
   }else if(req.method!=='GET'||!/^($|files$|file\/[0-9]+$)/.test(suffix))return reply(res,404);
   if(/^\d+$/.test(req.headers['x-revision']))headers['x-revision']=req.headers['x-revision'];
   last=Date.now();
@@ -303,7 +303,7 @@ function receive(req,res){
   if(req.method==='GET'&&mode==='wifimic'&&approved&&action==='pcm.js'){
     return done(200,microphoneModule,'text/javascript; charset=utf-8');
   }
-  const id=req.headers['x-quant'];
+  const id=req.headers['x-omnideck'];
   if(req.method!=='POST'||req.headers.origin!==origin||typeof id!=='string'||!/^[a-f0-9]{32}$/.test(id))return done(403);
   if(action==='pair'&&!client){
     client=id; code=String(crypto.randomInt(100000,1000000));
@@ -440,7 +440,7 @@ function start(){
     if(req.url===view+'/frame'&&!fresh)return reply(res,204);
     if(req.url===view+'/stream'||req.url===view+'/stream?g='+obsGeneration){
       if(watchers.size>=6)return reply(res,429);
-      res.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=quantframe','Cache-Control':'no-store'});
+      res.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=omnideckframe','Cache-Control':'no-store'});
       res.flushHeaders();
       const retire=()=>watchers.delete(res);
       watchers.add(res);res.once('close',retire);res.once('error',retire);return;
