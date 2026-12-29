@@ -33,7 +33,7 @@ struct Icon {
     registered: Arc<AtomicBool>,
 }
 
-/// The white logo on a dark plate, so that it also shows on a light panel.
+/// The OmniDeck logo on a dark plate, so that it also shows on a light panel.
 fn pixels() -> ksni::Icon {
     const SIZE: u32 = 64;
     let logo = super::logo();
@@ -267,7 +267,14 @@ mod tests {
         assert_eq!(at(0, 0)[0], 0, "clear corner");
         let [r, g, b, _] = super::super::PANEL.to_array();
         assert_eq!(at(2, icon.height / 2), [255, r, g, b]);
-        assert_eq!(at(icon.width / 2, icon.height / 2), [255; 4]);
+        // The mint layer crosses the center. Resampling and compositing can
+        // change its exact shade, but the ARGB channel order must be preserved.
+        let center = at(icon.width / 2, icon.height / 2);
+        assert_eq!(center[0], 255, "opaque center");
+        assert!(
+            center[2] > center[3] && center[3] > center[1] && center[2] > 128,
+            "expected the mint logo in ARGB, got {center:?}"
+        );
     }
 
     #[test]

@@ -1779,7 +1779,7 @@ mod tests {
             ..Default::default()
         };
         let label = "Show subtitles over other windows";
-        let mut run = |panel: &mut Panel, translate: bool, events: Vec<egui::Event>| {
+        let run = |panel: &mut Panel, translate: bool, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(pos2(0., 0.), vec2(700., 700.))),
                 events,

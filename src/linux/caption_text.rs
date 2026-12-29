@@ -765,12 +765,20 @@ mod tests {
             own.windows(2)
                 .all(|g| g[0].start == g[1].start || g[0].x >= g[1].x)
         );
+        // The text starts with a direction mark, and the same Latin word
+        // appears twice. Match its first logical position, not visual order.
+        let first = run
+            .text
+            .find(|c: char| c.is_ascii_alphabetic())
+            .expect("Latin word");
         let latin = run
             .glyphs
             .iter()
-            .find(|g| run.text[g.start..].starts_with('Q'));
+            .find(|g| g.start == first)
+            .expect("first Latin glyph");
+        let left = run.glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
         assert!(
-            latin.unwrap().x > run.line_w / 2.0,
+            latin.x > left + run.line_w / 2.0,
             "the first word is on the right"
         );
     }
