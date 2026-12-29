@@ -2,15 +2,30 @@
 
 **Native SwiftUI alpha** · macOS 15 deployment target · English and German
 
-Combine photos into a PDF, cover a private area in a video or connect a phone to your Mac. The port uses the [OmniDeck 1.25.0](https://github.com/Lucciannoo/OmniDeck/tree/a02497c606b4b1e39222a0539a49b61e6e3a9e15) catalog, icons, Rust engine and phone pages. All 103 active tools have a Mac route across 19 panel families. Some features require extra components or have [different behavior on macOS](#scope-and-permissions).
+Combine photos into a PDF, cover a private area in a video or connect a phone to your Mac. OmniDeck is based on [QUANT 1.26.0](https://github.com/noqter/QUANT/tree/v1.26.0). The native port routes all 103 active tools across 19 panel families. Some features require extra components or have [different behavior on macOS](#scope-and-permissions).
 
-Apple silicon is the primary tested platform. Intel and universal builds are experimental. A successful cross-build and a Rosetta test leave native Intel and macOS 15 runtime validation open. See [architecture, tests and build profiles](macos-development.md).
+The screenshot and [earlier test reports](macos-review/checks.md) show upstream builds. OmniDeck needs native validation on each architecture. Intel and universal builds remain experimental. See [architecture, tests and build profiles](macos-development.md).
 
-![Native OmniDeck tool browser in the classic dark appearance](macos-tools.png)
+![Upstream Mac tool browser in the classic dark appearance](macos-tools.png)
+
+## Manual packages
+
+The [Native macOS workflow](https://github.com/Lucciannoo/OmniDeck/actions/workflows/macos.yml) runs only on manual dispatch. A push or pull request starts no Mac job. Select **Run workflow**, choose a reviewed branch and select a target. Each architecture uses a separate native runner and may consume billable minutes.
+
+| Target | Output |
+| --- | --- |
+| `arm64` | Apple silicon core, the default |
+| `x86_64` | Intel core |
+| `both` | Two separate core builds |
+| `arm64-expanded` | Private Apple silicon build with Node.js, yt-dlp, FFmpeg, ffprobe, ONNX Runtime and Spleeter. See [component restrictions](../THIRD_PARTY.md#native-macos-build). |
+
+After the native checks pass, download the **Artifacts** entry for your architecture and extract the outer archive. From the extracted directory, run `shasum -a 256 -c *-SHA256SUMS.txt` and check both results. Open the DMG and drag **OmniDeck.app** to **Applications**, or extract the inner ZIP and launch the app from a writable folder. Both packages contain the same app. Settings and output files live outside the bundle.
+
+The workflow requests seven days of artifact retention and has read-only access to repository contents. It does not publish to Releases. The app uses an ad hoc signature and has no Apple notarization. Gatekeeper may prevent a downloaded build from opening. For local testing, build from the reviewed checkout below.
 
 ## Build
 
-Start on an Apple silicon Mac with full Xcode, Swift 6.2 or newer, a macOS 26 or newer SDK, Rust via rustup and Python 3.9 or later. This configuration was built with Xcode 27.3 and Rust 1.101.0. The ONNX bindings declare Rust 1.92 as their minimum. Cargo downloads missing locked crates. Start at the repository root.
+Use full Xcode, Swift 6.2 or newer, a macOS 26 or newer SDK, Rust via rustup and Python 3.9 or later. The manual workflow selects Xcode 26.3 and Rust 1.101.0. Cargo downloads missing locked crates. Start at the repository root.
 
 The build and test scripts honor `DEVELOPER_DIR`. With it unset they prefer `/Applications/Xcode.app` when present, even if `xcode-select` points elsewhere. For a different installation, set the path inside that bundle in your shell before checking the version. Keep the same shell for the build and tests.
 

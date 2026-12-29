@@ -1,37 +1,35 @@
 name: Native macOS
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
-      media:
-        description: Stage pinned FFmpeg and run media checks on Apple silicon
-        type: boolean
-        default: false
+      target:
+        description: "Core for Apple silicon (arm64), Intel (x86_64) or both. Expanded includes optional tools for private use."
+        type: choice
+        required: true
+        default: arm64
+        options:
+          - arm64
+          - x86_64
+          - both
+          - arm64-expanded
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-macos-${{ github.event.pull_request.number || github.ref }}
+  group: native-macos-${{ github.ref }}-${{ inputs.target }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: ${{ matrix.runner }} · ${{ matrix.arch }}
+    name: OmniDeck · ${{ matrix.arch }}
+    if: github.event_name == 'workflow_dispatch' && (inputs.target != 'arm64-expanded' || github.event.repository.private)
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-26
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    # Private copies pay for Mac minutes.
-    if: ${{ !github.event.repository.private }}
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(inputs.target == 'both' && '["arm64","x86_64"]' || inputs.target == 'x86_64' && '["x86_64"]' || '["arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-15-intel' }}
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -40,6 +38,7 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       MACOSX_DEPLOYMENT_TARGET: "15.0"
       OMNIDECK_ARCH: ${{ matrix.arch }}
+      PROFILE: ${{ inputs.target == 'arm64-expanded' && 'expanded' || 'core' }}
       OMNIDECK_CHECK_STRINGS: "1"
       OMNIDECK_WARNINGS_AS_ERRORS: "1"
       OMNIDECK_SIGN_IDENTITY: "-"
@@ -71,49 +70,72 @@ jobs:
           esac
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$target"
 
-      - name: Check shared code and native Rust contracts
+      - name: Check source metadata, staging and native Rust contracts
         run: |
           set -euo pipefail
-          macos/test-rust.sh
-
-      - name: Test packaging and build the native core
-        run: |
-          set -euo pipefail
+          /usr/bin/python3 macos/Tests/DistributionTests.py
           /usr/bin/python3 macos/Tests/ArchitectureTests.py
           /usr/bin/python3 macos/Tests/BuildTests.py
+          macos/test-rust.sh
+
+      - name: Stage verified private Apple silicon tools and test media
+        if: inputs.target == 'arm64-expanded'
+        run: |
+          set -euo pipefail
+          test "$OMNIDECK_ARCH" = arm64
+          macos/fetch-tools.sh "$RUNNER_TEMP/helpers"
+          macos/fetch-onnx.sh "$RUNNER_TEMP/onnx"
+          /usr/bin/python3 macos/stage-ffmpeg15.py "$RUNNER_TEMP/ffmpeg"
+          ln -s "$RUNNER_TEMP"/ffmpeg/tools/{ffmpeg,ffprobe} tools/
+          macos/test-rust.sh --media
+          {
+            echo "OMNIDECK_HELPERS=$RUNNER_TEMP/helpers"
+            echo "OMNIDECK_ONNX=$RUNNER_TEMP/onnx"
+            echo "OMNIDECK_FFMPEG=$RUNNER_TEMP/ffmpeg"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and exercise the selected app, local tools and phone pages
+        run: |
+          set -euo pipefail
+          node --version
           macos/build.sh
           app=dist/macos/OmniDeck.app
-          "$app/Contents/MacOS/OmniDeck" --check-package
-          "$app/Contents/Resources/tools/omnideck-mac-engine" --version
-          /usr/bin/python3 macos/package.py "$app" dist/macos/OmniDeck.zip
+          tools="$app/Contents/Resources/tools"
+          # The offline translation pack and isolated networkQuality fixture vary by host.
+          allowances=(--allow-optional SystemToolsTests --allow-optional ScreenTests)
+          if [[ "$PROFILE" == core ]]; then
+            allowances+=(--allow-optional OnlineTests --allow-optional FileToolsTests
+                         --allow-optional MediaTests --allow-optional VideoCoverTests)
+          else
+            # Ensure tests cannot silently substitute a runner installation.
+            for helper in node yt-dlp ffmpeg ffprobe; do test -x "$tools/$helper"; done
+            test -s "$tools/libonnxruntime.dylib"
+            for stem in vocals accompaniment; do
+              test -s "$tools/sherpa-onnx-spleeter-2stems-int8/$stem.int8.onnx"
+            done
+          fi
+          /usr/bin/python3 macos/test.py "$app" --jobs 2 --strict "${allowances[@]}"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OmniDeck-macOS-${{ matrix.arch }}
-          path: dist/macos/OmniDeck.zip
-          if-no-files-found: error
-
-      - name: Exercise local tools, launch and phone pages
+      - name: Verify the app and create the portable ZIP, DMG and checksums
         run: |
           set -euo pipefail
           app=dist/macos/OmniDeck.app
-          # The core build omits codecs and models. The translation language
-          # pack and the isolated networkQuality fixture vary by host.
-          node --version
-          /usr/bin/python3 macos/test.py "$app" --jobs 2 --strict \
-            --allow-optional SystemToolsTests --allow-optional OnlineTests --allow-optional FileToolsTests \
-            --allow-optional MediaTests --allow-optional VideoCoverTests --allow-optional ScreenTests
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
+          test "$("$app/Contents/Resources/tools/omnideck-mac-engine" --version)" = "omnideck-mac-engine $version"
+          "$app/Contents/MacOS/OmniDeck" --check-package
+          name="OmniDeck-$version-macOS-$OMNIDECK_ARCH-$PROFILE"
+          mkdir dist/packages
+          /usr/bin/python3 macos/package.py "$app" "dist/packages/$name.zip"
+          macos/dmg.sh "$app" "dist/packages/$name.dmg"
+          cd dist/packages
+          shasum -a 256 "$name.zip" "$name.dmg" > "$name-SHA256SUMS.txt"
+          shasum -a 256 -c "$name-SHA256SUMS.txt"
+          cat "$name-SHA256SUMS.txt" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Test decoded media with pinned FFmpeg
-        if: github.event_name == 'workflow_dispatch' && inputs.media && matrix.arch == 'arm64'
-        run: |
-          set -euo pipefail
-          export OMNIDECK_FFMPEG="$RUNNER_TEMP/ffmpeg"
-          /usr/bin/python3 macos/stage-ffmpeg15.py "$OMNIDECK_FFMPEG"
-          # Cargo tests look in the checkout's tools directory first.
-          ln -s "$OMNIDECK_FFMPEG"/tools/{ffmpeg,ffprobe} tools/
-          macos/test-rust.sh --media
-          macos/build.sh dist/media
-          # This app contains both codecs. Stem separation needs separate models.
-          /usr/bin/python3 macos/test.py dist/media/OmniDeck.app --only FileToolsTests MediaTests VideoCoverTests \
-            --strict --allow-optional MediaTests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OmniDeck-macOS-${{ matrix.arch }}-${{ env.PROFILE }}
+          path: dist/packages/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

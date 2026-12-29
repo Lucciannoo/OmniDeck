@@ -147,7 +147,7 @@
 "Already exists" = "Bereits vorhanden";
 "Already in the original folder · %@" = "Bereits im ursprünglichen Ordner · %@";
 "An app closed or the output changed. Its mix was removed." = "Eine App wurde geschlossen oder der Ausgang hat sich geändert. Ihre Mischung wurde entfernt.";
-"An independent macOS port of the open-source project by noqter and contributors. The Mac version uses the original catalog, icons and Rust conversion engine. Some tools work differently on macOS." = "Eine eigenständige macOS-Version des Open-Source-Projekts von noqter und Mitwirkenden. Sie übernimmt Katalog, Symbole und Rust-Konverter aus dem Original. Einige Werkzeuge funktionieren auf dem Mac anders.";
+"OmniDeck uses the tool catalog and Rust engine from QUANT by noqter and contributors. Some tools work differently on macOS." = "OmniDeck verwendet den Werkzeugkatalog und die Rust-Engine aus QUANT von noqter und Mitwirkenden. Einige Werkzeuge funktionieren auf dem Mac anders.";
 "Angle" = "Winkel";
 "Angle in degrees" = "Winkel in Grad";
 "Another copy of OmniDeck is sorting files. Wait for it to finish and try again." = "Eine andere Instanz von OmniDeck sortiert gerade Dateien. Warte, bis sie fertig ist, und versuche es erneut.";
@@ -809,7 +809,7 @@
 "Incomplete HTTP response from the local server." = "Unvollständige HTTP-Antwort vom lokalen Server.";
 "Incomplete system audio buffer." = "Unvollständiger Systemaudiopuffer.";
 "Increased" = "Nach Aufschlag";
-"Independent macOS port of %@" = "Eigenständige macOS-Version von %@";
+"OmniDeck for macOS · %@" = "OmniDeck für macOS · %@";
 "Input" = "Eingabe";
 "Input page" = "Eingabeseite";
 "Input paused. Leave the password field or turn off secure keyboard entry in the active app." = "Eingabe pausiert. Verlasse das Passwortfeld oder deaktiviere die sichere Tastatureingabe in der aktiven App.";
@@ -1924,7 +1924,6 @@
 "clicks" = "Klicks";
 "https://example.com/archive.zip" = "https://example.com/archive.zip";
 "lowercase" = "klein";
-"macOS %@ · Based on %@" = "macOS %@ · Basierend auf %@";
 "macOS can show an older build as enabled. Remove only the outdated OmniDeck entry with −. Use + and ⇧⌘G to add this copy, then check again." = "macOS kann eine ältere Version als aktiviert anzeigen. Entferne mit − nur den veralteten OmniDeck-Eintrag. Füge mit + und ⇧⌘G diese Kopie hinzu und prüfe erneut.";
 "macOS could not identify this display and its colour profile." = "macOS konnte dieses Display und sein Farbprofil nicht identifizieren.";
 "macOS could not read this display’s colour curves." = "macOS konnte die Farbkurven dieses Displays nicht lesen.";

@@ -136,8 +136,8 @@ struct MacPreferences: View {
     private var about: some View {
         Section("About OmniDeck") {
             VStack(alignment: .leading, spacing: 6) {
-                Text("macOS \(Q.release) · Based on \(Q.base)").font(.headline)
-                Text("An independent macOS port of the open-source project by noqter and contributors. The Mac version uses the original catalog, icons and Rust conversion engine. Some tools work differently on macOS.")
+                Text("OmniDeck for macOS · \(Q.release)").font(.headline)
+                Text("OmniDeck uses the tool catalog and Rust engine from QUANT by noqter and contributors. Some tools work differently on macOS.")
                     .foregroundStyle(MacInk.hint).fixedSize(horizontal: false, vertical: true)
             }
             HStack {

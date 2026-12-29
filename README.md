@@ -2,7 +2,7 @@
 <h1 align="center">OmniDeck</h1>
 <p align="center"><b>103 tools for Windows 10 and 11 x64</b><br>Record a clip, fit it to an upload limit and share it with a phone.</p>
 <p align="center">
-  <a href="docs/ghid-ro.md">Ghid în română</a> · <a href="docs/build.md">Build on Windows</a> · <a href="https://github.com/Lucciannoo/OmniDeck/releases">Releases</a> · <a href="LICENSE">MIT license</a>
+  <a href="docs/ghid-ro.md">Ghid în română</a> · <a href="docs/build.md">Build on Windows</a> · <a href="docs/macos.md">macOS alpha</a> · <a href="https://github.com/Lucciannoo/OmniDeck/releases">Releases</a> · <a href="LICENSE">MIT license</a>
 </p>
 
 OmniDeck is an independent fork of [QUANT v1.26.0](https://github.com/noqter/QUANT/tree/v1.26.0) by noqter and contributors. It has its own icon, settings folder, installer identifiers and issue tracker. The original copyright and license are preserved.
@@ -84,7 +84,7 @@ Build on Linux with `cargo build --locked --release --bin omnideck-linux` and la
 
 ## macOS (alpha)
 
-The native SwiftUI port by [@PhilippMeletzky](https://github.com/PhilippMeletzky) targets macOS 15 or newer. Run `macos/build.sh` on a Mac. See the [Mac guide](docs/macos.md) for permissions and limitations. The [historical Mac test reports](docs/macos-review/checks.md) document upstream builds.
+The native SwiftUI port by [@PhilippMeletzky](https://github.com/PhilippMeletzky) targets macOS 15 or newer. Run `macos/build.sh` on a Mac or use the [manual macOS workflow](https://github.com/Lucciannoo/OmniDeck/actions/workflows/macos.yml) for Apple silicon or Intel. Each successful job produces an ad hoc signed app in a DMG and a ZIP with SHA-256 checksums. See the [Mac guide](docs/macos.md) for build options, permissions and limitations. The [historical Mac test reports](docs/macos-review/checks.md) document upstream builds.
 
 ## Source code
 

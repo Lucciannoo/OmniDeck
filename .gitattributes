@@ -4,5 +4,6 @@
 *.h text eol=lf
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
+macos/*.sh text eol=lf
 *.ico binary
 *.png binary

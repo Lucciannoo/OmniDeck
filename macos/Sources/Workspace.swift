@@ -369,7 +369,7 @@ struct MacRootView: View {
             }
             .foregroundStyle(MacInk.hint)
             .padding(.leading, 11).padding(.bottom, 9)
-            .help("Independent macOS port of \(Q.base)")
+            .help("OmniDeck for macOS · \(Q.release)")
         }
         .padding(.horizontal, 11).padding(.vertical, 10)
         .animation(glass && !reduceMotion ? .snappy(duration: 0.23) : nil, value: model.location)

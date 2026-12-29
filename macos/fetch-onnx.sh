@@ -21,7 +21,7 @@ verify_onnx() (
         exit 1
     fi
     shasum -a 256 -c <<'HASHES'
-5a40e7fbaad569667a25c418b3d4fe2d7e592372d20c202ef9e44f836b015928  licenses/OmniDeck-Voice-Split-Sources.txt
+e1f27674b2b0e27ebc860c385e69cf248ae5a5744867a4acf5ac4cab16d89d99  licenses/OmniDeck-Voice-Split-Sources.txt
 b15e40c921ec6fe997e0d88ddab9c26fb915bebbbb9496530d3f98f317d4325a  licenses/Spleeter-LICENSE.txt
 2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c  licenses/onnxruntime-LICENSE.txt
 d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270  licenses/onnxruntime-ThirdPartyNotices.txt

@@ -22,9 +22,8 @@ struct AppHelper: Identifiable {
 
 enum Q {
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-    static let release = "Alpha 3.4" + (build.map { " · Build \($0)" } ?? "")
-    static let base = "OmniDeck" + ((Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-        .map { " \($0)" } ?? "")
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    static let release = (version.map { "\($0) " } ?? "") + "Alpha" + (build.map { " · Build \($0)" } ?? "")
 
     static var outputDirectory: URL {
         if let location = UserDefaults.standard.string(forKey: "outputDirectory"), location.hasPrefix("/") {

@@ -15,8 +15,9 @@ fn main() {
     converter_formats();
     println!("cargo:rerun-if-changed=ui/symbols.json");
     symbol_groups();
+    // The build script runs on the host. A Darwin target never uses Win32 resources.
     #[cfg(windows)]
-    {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=icon.ico");
         let mut build = cc::Build::new();
         build
