@@ -80,7 +80,7 @@ Linked tools have a full-size preview.
 
 ## Linux (beta)
 
-Build on Linux with `cargo build --locked --release --bin omnideck-linux` and launch `./target/release/omnideck-linux`. The [Linux guide](docs/linux.md) lists runtime packages and desktop-specific limitations.
+For 64-bit Ubuntu or Debian, install the `.deb` with APT to add OmniDeck to your applications menu. The AppImage is the portable option. The [Linux guide](docs/linux.md) covers installation, removal, optional tools and building from source.
 
 ## macOS (alpha)
 

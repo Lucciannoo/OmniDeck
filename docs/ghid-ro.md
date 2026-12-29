@@ -1,4 +1,4 @@
-# OmniDeck pentru Windows și macOS
+# OmniDeck pentru Windows, Linux și macOS
 
 OmniDeck reunește 103 instrumente într-un panou pe care îl poți deschide din zona de notificări. Proiectul pornește de la [QUANT 1.26.0](https://github.com/noqter/QUANT/tree/v1.26.0), publicat de noqter și colaboratorii săi sub [licența MIT](../LICENSE).
 
@@ -9,6 +9,19 @@ Pe Windows 10 sau 11 x64, poți porni aplicația din folderul de lucru prin **Om
 Interfața pornește în engleză. Poți alege și ceha în **Settings → General → Language**. Setările sunt în `%APPDATA%\OmniDeck`, iar fișierele rezultate ajung implicit în `Downloads\OmniDeck`. Pentru actualizări, **View releases** deschide pagina proiectului în browser.
 
 > **Captura în fundal este activată implicit.** Oprește captura curentă din **Tools → Clipping** și dezactivează **Settings → General → Auto-start clips** dacă vrei să rămână oprită la următoarea pornire. Închiderea ferestrei poate lăsa aplicația activă în zona de notificări. O poți închide complet cu **Quit**.
+
+## Linux
+
+Pentru Ubuntu sau Debian pe 64 de biți (amd64), folosește installerul `.deb`. Dacă îl descarci din [GitHub Actions](https://github.com/Lucciannoo/OmniDeck/actions/workflows/linux.yml), alege **OmniDeck-linux-deb-amd64** dintr-o rulare reușită și extrage arhiva ZIP. Deschide un terminal în folderul cu cele două fișiere. Verifică mai întâi suma de control și continuă doar dacă rezultatul este `OK`.
+
+```sh
+sha256sum -c omnideck_1.26.0-1_amd64.deb.sha256
+sudo apt install ./omnideck_1.26.0-1_amd64.deb
+```
+
+Deschide **OmniDeck** din meniul de aplicații sau rulează `omnideck-linux`. APT instalează bibliotecile necesare. Pentru OCR, importul documentelor și alte funcții există [componente opționale](linux.md#runtime-tools). Varianta portabilă este fișierul `.AppImage`.
+
+Pentru dezinstalare, închide aplicația și rulează `sudo apt remove omnideck`. Setările personale și fișierele exportate rămân pe disc.
 
 ## macOS
 

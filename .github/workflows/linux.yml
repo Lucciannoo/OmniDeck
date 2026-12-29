@@ -16,7 +16,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev \
-            libgl1-mesa-dev libegl1-mesa-dev ffmpeg desktop-file-utils \
+            libgl1-mesa-dev libegl1-mesa-dev ffmpeg desktop-file-utils dpkg-dev \
             xvfb xdotool imagemagick libgl1-mesa-dri \
             libxkbcommon-x11-0 libxcursor1 libxi6 \
             poppler-utils tesseract-ocr ghostscript libreoffice-writer-nogui
@@ -44,6 +44,15 @@ jobs:
           LINUXDEPLOY="$RUNNER_TEMP/linuxdeploy" packaging/linux/build-appimage.sh
           dist/OmniDeck-*-x86_64.AppImage --version
           dist/OmniDeck-*-x86_64.AppImage --list-tools
+      - name: Build native Debian installer
+        run: packaging/linux/build-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OmniDeck-linux-deb-amd64
+          path: |
+            dist/omnideck_*_amd64.deb
+            dist/omnideck_*_amd64.deb.sha256
+          if-no-files-found: error
       - name: Open the window
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
@@ -71,6 +80,30 @@ jobs:
           name: OmniDeck-linux-x86_64
           path: dist/*.AppImage
           if-no-files-found: error
+  install:
+    name: Install, open and remove on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12-slim"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: OmniDeck-linux-deb-amd64
+          path: dist/debian
+      - name: Test the actual installer in a clean container
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --mount "type=bind,source=$PWD/dist/debian,target=/packages,readonly" \
+            --mount "type=bind,source=$PWD/packaging/linux/test-deb.sh,target=/test-deb.sh,readonly" \
+            "$IMAGE" bash /test-deb.sh
   start:
     # A newer system without the build packages or any AppImage workaround.
     needs: build

@@ -8,6 +8,19 @@ own native egui front-end in `src/linux_app.rs` and is a separate binary,
 All tools except Anti screen share have a Linux implementation. Some depend on what the desktop
 allows; see [Limits](#limits).
 
+## Install on Ubuntu or Debian
+
+The [Linux workflow](https://github.com/Lucciannoo/OmniDeck/actions/workflows/linux.yml) produces a native installer for amd64. Download the **OmniDeck-linux-deb-amd64** artifact from a successful run and extract its ZIP. Open a terminal in the extracted folder and run the following commands for version 1.26.0.
+
+```sh
+sha256sum -c omnideck_1.26.0-1_amd64.deb.sha256
+sudo apt install ./omnideck_1.26.0-1_amd64.deb
+```
+
+Open **OmniDeck** in the applications menu or run `omnideck-linux`. APT manages the system libraries and normally installs the recommended FFmpeg package. See [runtime tools](#runtime-tools) for optional features. Installing this package does not grant input access or enable autostart.
+
+To uninstall, quit OmniDeck and run `sudo apt remove omnideck`. User preferences and exported files stay in your home directory. For a portable copy, choose the **OmniDeck-linux-x86_64** AppImage artifact.
+
 ## Build
 
 Requirements:
@@ -28,6 +41,10 @@ cargo build --release --bin omnideck-linux
 ```
 
 Name `omnideck-linux` to build just the Linux application and keep the path used by the packaging scripts.
+
+### Debian package
+
+On an amd64 Debian or Ubuntu build host, install `dpkg-dev` and `desktop-file-utils` alongside the build dependencies above, then run `packaging/linux/build-deb.sh`. It builds the release executable and stages the desktop entry, icon, documentation and licenses. The installer and SHA-256 file are written to `dist/`. The Linux workflow checks installation, launch through the desktop entry and removal in clean Ubuntu 22.04, Ubuntu 24.04 and Debian 12 containers.
 
 ### AppImage
 
